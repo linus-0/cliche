@@ -1,0 +1,623 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Fenêtre d'édition
+
+struct EditorView: View {
+    @ObservedObject var doc: EditorDocument
+    let onCopy: () -> Void
+    let onSave: () -> Void
+    var onPreview: () -> Void = {}
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TopBar(doc: doc, onCopy: onCopy, onSave: onSave)
+                .zIndex(1)
+            Divider()
+            HStack(spacing: 0) {
+                ToolStrip(doc: doc)
+                    .zIndex(1)
+                Divider()
+                VStack(spacing: 0) {
+                    CanvasRepresentable(doc: doc)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    if doc.video != nil {
+                        Divider()
+                        TimelineBar(doc: doc, onPreview: onPreview)
+                            .zIndex(1)
+                    }
+                }
+                Divider()
+                InspectorView(doc: doc)
+                    .frame(width: 268)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            ToastView(text: doc.toast)
+                .padding(.bottom, doc.video == nil ? 0 : 60)
+        }
+        .overlay {
+            if let progress = doc.exportProgress {
+                ExportProgressView(progress: progress)
+            }
+        }
+    }
+}
+
+struct ExportProgressView: View {
+    let progress: Double
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.18)
+            VStack(spacing: 12) {
+                Text("Export de la vidéo…")
+                    .font(.headline)
+                ProgressView(value: min(max(progress, 0), 1))
+                    .frame(width: 240)
+                Text("\(Int((progress * 100).rounded())) %")
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .padding(24)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+        }
+    }
+}
+
+// MARK: - Barre de lecture (vidéo)
+
+struct TimelineBar: View {
+    @ObservedObject var doc: EditorDocument
+    let onPreview: () -> Void
+
+    var body: some View {
+        let duration = doc.video?.duration ?? 1
+        HStack(spacing: 12) {
+            Button(action: onPreview) {
+                Label("Aperçu", systemImage: "play.fill")
+            }
+            .help("Lire la vidéo finale avec le cadre et les annotations")
+            Text(formatTime(doc.currentTime))
+                .font(.callout)
+                .monospacedDigit()
+                .frame(width: 52, alignment: .trailing)
+            ZStack(alignment: .leading) {
+                TrimRangeTrack(start: doc.trimStart / duration, end: doc.trimEnd / duration)
+                Slider(value: seekBinding, in: 0...duration)
+                    .controlSize(.small)
+            }
+            .frame(minWidth: 160)
+            Text(formatTime(duration))
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Divider().frame(height: 22)
+            Button { doc.setTrimStartHere() } label: { Image(systemName: "arrow.right.to.line") }
+                .help("Commencer la vidéo ici")
+            Button { doc.setTrimEndHere() } label: { Image(systemName: "arrow.left.to.line") }
+                .help("Terminer la vidéo ici")
+            Text("\(formatTime(doc.trimStart)) → \(formatTime(doc.trimEnd))")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Button { doc.resetTrim() } label: { Image(systemName: "arrow.counterclockwise") }
+                .buttonStyle(.borderless)
+                .help("Garder toute la vidéo")
+            Divider().frame(height: 22)
+            Toggle(isOn: soundBinding) {
+                Image(systemName: doc.muted ? "speaker.slash" : "speaker.wave.2")
+            }
+            .toggleStyle(.button)
+            .disabled(doc.video?.audioTracks.isEmpty ?? true)
+            .help(doc.muted ? "Son coupé à l'export" : "Son conservé à l'export")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 56)
+    }
+
+    private var seekBinding: Binding<Double> {
+        Binding(get: { doc.currentTime }, set: { doc.seek(to: $0) })
+    }
+
+    private var soundBinding: Binding<Bool> {
+        Binding(get: { !doc.muted }, set: { doc.muted = !$0 })
+    }
+}
+
+/// Zone gardée (début → fin) dessinée sous le curseur de lecture.
+struct TrimRangeTrack: View {
+    let start: Double
+    let end: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            RoundedRectangle(cornerRadius: 3)
+                .fill(Color.accentColor.opacity(0.25))
+                .frame(width: max(4, w * (end - start)), height: 8)
+                .offset(x: w * start)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(height: 20)
+        .allowsHitTesting(false)
+    }
+}
+
+struct CanvasRepresentable: NSViewRepresentable {
+    let doc: EditorDocument
+
+    func makeNSView(context: Context) -> CanvasView {
+        CanvasView(doc: doc)
+    }
+
+    func updateNSView(_ nsView: CanvasView, context: Context) {
+        nsView.needsDisplay = true
+    }
+}
+
+struct ToastView: View {
+    let text: String?
+
+    var body: some View {
+        if let text {
+            Label(text, systemImage: "checkmark.circle.fill")
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .padding(.bottom, 24)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+// MARK: - Barre du haut : style des annotations + export
+
+struct TopBar: View {
+    @ObservedObject var doc: EditorDocument
+    let onCopy: () -> Void
+    let onSave: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ColorRow(doc: doc)
+            Divider().frame(height: 22)
+            Picker("Taille", selection: sizeBinding) {
+                Text("S").tag(0)
+                Text("M").tag(1)
+                Text("L").tag(2)
+                Text("XL").tag(3)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 150)
+            .help("Épaisseur du trait / taille du texte")
+            Toggle("Remplir", isOn: filledBinding)
+                .toggleStyle(.checkbox)
+                .help("Formes : remplissage translucide. Texte : bulle colorée.")
+            Spacer(minLength: 8)
+            Button { doc.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .buttonStyle(.borderless)
+                .disabled(!doc.canUndo)
+                .help("Annuler (⌘Z)")
+            Button { doc.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .buttonStyle(.borderless)
+                .disabled(!doc.canRedo)
+                .help("Rétablir (⇧⌘Z)")
+            Divider().frame(height: 22)
+            Button(action: onSave) { Label("Enregistrer…", systemImage: "square.and.arrow.down") }
+                .help("Enregistrer sous… (⌘S)")
+                .disabled(doc.exportProgress != nil)
+            Button(action: onCopy) { Label("Copier", systemImage: "doc.on.doc") }
+                .buttonStyle(.borderedProminent)
+                .help(doc.video == nil ? "Copier l'image dans le presse-papiers (⌘C)" : "Exporter et copier la vidéo (⌘C)")
+                .disabled(doc.exportProgress != nil)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+    }
+
+    private var sizeBinding: Binding<Int> {
+        Binding(get: { doc.sizeLevel }, set: { doc.setSize($0) })
+    }
+
+    private var filledBinding: Binding<Bool> {
+        Binding(get: { doc.filled }, set: { doc.setFilled($0) })
+    }
+}
+
+struct ColorRow: View {
+    @ObservedObject var doc: EditorDocument
+
+    var body: some View {
+        HStack(spacing: 7) {
+            ForEach(RGBA.annotationPalette.indices, id: \.self) { index in
+                ColorDot(color: RGBA.annotationPalette[index], isOn: doc.color == RGBA.annotationPalette[index]) {
+                    doc.setColor(RGBA.annotationPalette[index])
+                }
+            }
+            ColorPicker("Couleur personnalisée", selection: customBinding, supportsOpacity: false)
+                .labelsHidden()
+                .help("Couleur personnalisée")
+        }
+    }
+
+    private var customBinding: Binding<CGColor> {
+        Binding(get: { doc.color.cgColor }, set: { doc.setColor(RGBA(cgColor: $0)) })
+    }
+}
+
+struct ColorDot: View {
+    let color: RGBA
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(color.swiftUIColor)
+                .frame(width: 18, height: 18)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .padding(-4)
+                        .opacity(isOn ? 1 : 0)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Barre d'outils verticale
+
+struct ToolStrip: View {
+    @ObservedObject var doc: EditorDocument
+
+    private let groups: [[Tool]] = [
+        [.select],
+        [.rectangle, .roundedRect, .ellipse, .arrow, .text],
+        [.focus, .blur, .pixelate],
+        [.step, .pen, .highlighter]
+    ]
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ForEach(groups.indices, id: \.self) { groupIndex in
+                if groupIndex > 0 {
+                    Divider()
+                        .frame(width: 28)
+                        .padding(.vertical, 4)
+                }
+                ForEach(groups[groupIndex]) { tool in
+                    ToolButton(tool: tool, isOn: doc.tool == tool) {
+                        doc.tool = tool
+                    }
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 10)
+        .frame(width: 54)
+    }
+}
+
+struct ToolButton: View {
+    let tool: Tool
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: tool.symbol)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 36, height: 34)
+                .foregroundStyle(isOn ? Color.white : Color.primary)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isOn ? Color.accentColor : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(tool.label) (\(tool.key.uppercased()))")
+    }
+}
+
+// MARK: - Panneau de droite : fond, cadre, format
+
+struct InspectorView: View {
+    @ObservedObject var doc: EditorDocument
+
+    private let columns = Array(repeating: GridItem(.fixed(40), spacing: 8), count: 5)
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                backgroundSection
+                frameSection
+                cropSection
+                formatSection
+                optionsSection
+                infoFooter
+            }
+            .padding(16)
+        }
+    }
+
+    private var backgroundSection: some View {
+        InspectorSection("Fond") {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                BackgroundSwatch(background: .transparent, picture: nil, isOn: doc.background == .transparent) {
+                    doc.background = .transparent
+                }
+                ForEach(GradientPreset.all.indices, id: \.self) { index in
+                    BackgroundSwatch(background: .gradient(index), picture: nil, isOn: doc.background == .gradient(index)) {
+                        doc.background = .gradient(index)
+                    }
+                }
+                ForEach(RGBA.backgroundSolids.indices, id: \.self) { index in
+                    BackgroundSwatch(background: .solid(RGBA.backgroundSolids[index]),
+                                     picture: nil,
+                                     isOn: doc.background == .solid(RGBA.backgroundSolids[index])) {
+                        doc.background = .solid(RGBA.backgroundSolids[index])
+                    }
+                }
+                if let picture = doc.backgroundImage {
+                    BackgroundSwatch(background: .image, picture: picture, isOn: doc.background == .image) {
+                        doc.background = .image
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                ColorPicker("Couleur", selection: solidBinding, supportsOpacity: false)
+                    .fixedSize()
+                Spacer()
+                Button(action: chooseBackgroundImage) {
+                    Label("Image…", systemImage: "photo")
+                }
+            }
+            .font(.callout)
+        }
+    }
+
+    private var frameSection: some View {
+        InspectorSection("Cadre") {
+            SliderRow(title: "Marge", value: $doc.padding, range: 0...200) { "\(Int($0)) pt" }
+            SliderRow(title: "Coins arrondis", value: $doc.cornerRadius, range: 0...48) { "\(Int($0)) pt" }
+            SliderRow(title: "Ombre", value: $doc.shadow, range: 0...1) { "\(Int(($0 * 100).rounded())) %" }
+        }
+    }
+
+    private var cropSection: some View {
+        let w = Double(doc.sourceImage.width)
+        let h = Double(doc.sourceImage.height)
+        return InspectorSection("Recadrage") {
+            Button {
+                doc.autoCrop()
+            } label: {
+                Label("Retirer les bordures", systemImage: "wand.and.stars")
+                    .frame(maxWidth: .infinity)
+            }
+            .help("Détecte et retire les bandes noires ou les marges unies autour de l'image")
+            SliderRow(title: "Haut", value: cropBinding(\.top), range: 0...max(1, h / 2)) { "\(Int($0)) px" }
+            SliderRow(title: "Bas", value: cropBinding(\.bottom), range: 0...max(1, h / 2)) { "\(Int($0)) px" }
+            SliderRow(title: "Gauche", value: cropBinding(\.left), range: 0...max(1, w / 2)) { "\(Int($0)) px" }
+            SliderRow(title: "Droite", value: cropBinding(\.right), range: 0...max(1, w / 2)) { "\(Int($0)) px" }
+            if !doc.cropInsets.isZero {
+                Button("Annuler le recadrage") { doc.setCrop(.zero) }
+                    .buttonStyle(.link)
+                    .font(.callout)
+            }
+        }
+    }
+
+    private func cropBinding(_ edge: WritableKeyPath<CropInsets, Int>) -> Binding<Double> {
+        Binding(
+            get: { Double(doc.cropInsets[keyPath: edge]) },
+            set: { value in
+                var insets = doc.cropInsets
+                insets[keyPath: edge] = Int(value.rounded())
+                doc.setCrop(insets)
+            }
+        )
+    }
+
+    private var formatSection: some View {
+        InspectorSection("Format") {
+            Picker("Format", selection: $doc.aspect) {
+                ForEach(AspectPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    private var optionsSection: some View {
+        InspectorSection("Options") {
+            Toggle("Fermer la fenêtre après la copie", isOn: $doc.closeAfterCopy)
+                .toggleStyle(.checkbox)
+                .font(.callout)
+            Button(role: .destructive) {
+                doc.clearAll()
+            } label: {
+                Label("Effacer les annotations", systemImage: "trash")
+            }
+            .disabled(doc.annotations.isEmpty)
+        }
+    }
+
+    private var infoFooter: some View {
+        let layout = doc.layout()
+        return VStack(alignment: .leading, spacing: 3) {
+            Text("Source : \(doc.sourceImage.width) × \(doc.sourceImage.height) px")
+            if !doc.cropInsets.isZero {
+                Text("Après recadrage : \(doc.image.width) × \(doc.image.height) px")
+            }
+            if doc.video != nil {
+                let longSide = max(layout.size.width, layout.size.height)
+                let shortSide = min(layout.size.width, layout.size.height)
+                let k = min(1, 3840 / longSide, 2160 / shortSide)
+                Text("Vidéo exportée : \(Int(layout.size.width * k / 2) * 2) × \(Int(layout.size.height * k / 2) * 2) px")
+                Text("Durée : \(formatTime(doc.trimEnd - doc.trimStart))")
+                if doc.background == .transparent {
+                    Text("En vidéo, le fond transparent devient noir.")
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                Text("Export : \(Int(layout.size.width)) × \(Int(layout.size.height)) px")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private var solidBinding: Binding<CGColor> {
+        Binding(
+            get: {
+                if case .solid(let color) = doc.background { return color.cgColor }
+                return CGColor(gray: 1, alpha: 1)
+            },
+            set: { doc.background = .solid(RGBA(cgColor: $0)) }
+        )
+    }
+
+    private func chooseBackgroundImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choisis une image de fond"
+        guard panel.runModal() == .OK, let url = panel.url, let loaded = ImageLoader.load(url: url) else { return }
+        doc.backgroundImage = loaded.image
+        doc.background = .image
+    }
+}
+
+struct InspectorSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct SliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let format: (Double) -> String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(format(value))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            Slider(value: $value, in: range)
+                .controlSize(.small)
+        }
+    }
+}
+
+struct BackgroundSwatch: View {
+    let background: Background
+    let picture: CGImage?
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            swatchFill
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                        .padding(-4)
+                        .opacity(isOn ? 1 : 0)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+
+    @ViewBuilder
+    private var swatchFill: some View {
+        switch background {
+        case .transparent:
+            CheckerView()
+        case .gradient(let index):
+            LinearGradient(colors: GradientPreset.all[index].colors.map { $0.swiftUIColor },
+                           startPoint: .topLeading,
+                           endPoint: .bottomTrailing)
+        case .solid(let color):
+            color.swiftUIColor
+        case .image:
+            if let picture {
+                Image(decorative: picture, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.gray
+            }
+        }
+    }
+
+    private var helpText: String {
+        switch background {
+        case .transparent: return "Aucun fond (transparent)"
+        case .gradient(let index): return GradientPreset.all[index].name
+        case .solid(let color): return "Couleur \(color.hexString)"
+        case .image: return "Image de fond"
+        }
+    }
+}
+
+struct CheckerView: View {
+    var body: some View {
+        Canvas { context, size in
+            let cell: CGFloat = 6
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.96)))
+            var y: CGFloat = 0
+            var row = 0
+            while y < size.height {
+                var x: CGFloat = row % 2 == 0 ? 0 : cell
+                while x < size.width {
+                    context.fill(Path(CGRect(x: x, y: y, width: cell, height: cell)), with: .color(Color(white: 0.82)))
+                    x += cell * 2
+                }
+                y += cell
+                row += 1
+            }
+        }
+    }
+}

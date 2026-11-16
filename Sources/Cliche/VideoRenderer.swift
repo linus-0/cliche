@@ -1,0 +1,274 @@
+import AppKit
+import AVFoundation
+import AVKit
+import CoreImage
+import UniformTypeIdentifiers
+
+/// Tout ce qu'il faut pour composer une image de la vidéo, calculé une fois sur le fil principal.
+/// Les calques fixes (fond, ombre, annotations, masques) sont pré-rendus ; à chaque image,
+/// Core Image recadre la vidéo, la place dans le cadre arrondi et superpose les annotations.
+struct VideoRenderPlan {
+    let renderSize: CGSize
+    /// Zone gardée de la vidéo, en pixels de l'image orientée (origine en haut à gauche).
+    let crop: CGRect
+    /// Position de la vidéo dans la composition, repère Core Image (origine en bas à gauche).
+    let imageRectCI: CGRect
+    let underlay: CIImage
+    let overlay: CIImage
+    let roundMask: CIImage
+    let blurMask: CIImage?
+    let pixelMask: CIImage?
+    let blurRadius: CGFloat
+    let pixelSize: CGFloat
+    let orientation: CGImagePropertyOrientation?
+    let orientedSize: CGSize
+
+    /// - Parameter maxSize: (grand côté, petit côté) maximum de la vidéo exportée.
+    static func make(_ doc: EditorDocument, maxSize: (CGFloat, CGFloat)) -> VideoRenderPlan? {
+        guard let video = doc.video else { return nil }
+        let layout = doc.layout()
+        let longSide = max(layout.size.width, layout.size.height)
+        let shortSide = min(layout.size.width, layout.size.height)
+        let k = min(1, maxSize.0 / longSide, maxSize.1 / shortSide)
+        // Les encodeurs vidéo exigent des dimensions paires.
+        let outW = max(2, Int(layout.size.width * k / 2) * 2)
+        let outH = max(2, Int(layout.size.height * k / 2) * 2)
+        let sx = CGFloat(outW) / layout.size.width
+        let sy = CGFloat(outH) / layout.size.height
+
+        func layer(_ draw: (CGContext) -> Void) -> CIImage? {
+            guard let ctx = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.translateBy(x: 0, y: CGFloat(outH))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.scaleBy(x: sx, y: sy)
+            ctx.interpolationQuality = .high
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            draw(ctx)
+            NSGraphicsContext.restoreGraphicsState()
+            return ctx.makeImage().map { CIImage(cgImage: $0) }
+        }
+
+        guard let underlay = layer({ Renderer.drawVideoUnderlay(doc, layout: layout, in: $0) }),
+              let overlay = layer({ Renderer.drawVideoOverlay(doc, layout: layout, in: $0) }),
+              let roundMask = layer({ Renderer.drawMask(doc, layout: layout, in: $0, kinds: nil) }) else { return nil }
+        let hasBlur = doc.annotations.contains { $0.kind == .blur }
+        let hasPixel = doc.annotations.contains { $0.kind == .pixelate }
+        let blurMask = hasBlur ? layer({ Renderer.drawMask(doc, layout: layout, in: $0, kinds: Set([Tool.blur])) }) : nil
+        let pixelMask = hasPixel ? layer({ Renderer.drawMask(doc, layout: layout, in: $0, kinds: Set([Tool.pixelate])) }) : nil
+
+        let r = layout.imageRect
+        let rectCI = CGRect(x: r.minX * sx,
+                            y: CGFloat(outH) - r.maxY * sy,
+                            width: r.width * sx,
+                            height: r.height * sy)
+        let crop = doc.cropRect
+        let frameScale = rectCI.width / max(crop.width, 1)
+
+        return VideoRenderPlan(renderSize: CGSize(width: outW, height: outH),
+                               crop: crop,
+                               imageRectCI: rectCI,
+                               underlay: underlay,
+                               overlay: overlay,
+                               roundMask: roundMask,
+                               blurMask: blurMask,
+                               pixelMask: pixelMask,
+                               blurRadius: 16 * doc.pixelScale * frameScale,
+                               pixelSize: max(2, 12 * doc.pixelScale * frameScale),
+                               orientation: video.orientation,
+                               orientedSize: video.orientedSize)
+    }
+
+    /// Compose une image de la vidéo.
+    func compose(_ source: CIImage) -> CIImage {
+        var src = source
+        // Selon la version de macOS, l'image arrive déjà tournée ou non : on vérifie à la taille.
+        if let orientation,
+           abs(src.extent.width - orientedSize.width) > 1 || abs(src.extent.height - orientedSize.height) > 1 {
+            src = src.oriented(orientation)
+        }
+        src = src.transformed(by: CGAffineTransform(translationX: -src.extent.minX, y: -src.extent.minY))
+
+        let srcH = src.extent.height
+        let cropCI = CGRect(x: crop.minX, y: srcH - crop.maxY, width: crop.width, height: crop.height)
+        var frame = src.cropped(to: cropCI)
+            .transformed(by: CGAffineTransform(translationX: -cropCI.minX, y: -cropCI.minY))
+        frame = frame
+            .transformed(by: CGAffineTransform(scaleX: imageRectCI.width / crop.width, y: imageRectCI.height / crop.height))
+            .transformed(by: CGAffineTransform(translationX: imageRectCI.minX, y: imageRectCI.minY))
+
+        if let blurMask {
+            let blurred = frame.clampedToExtent().applyingGaussianBlur(sigma: blurRadius).cropped(to: imageRectCI)
+            frame = blurred.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: frame,
+                kCIInputMaskImageKey: blurMask
+            ]).cropped(to: imageRectCI)
+        }
+        if let pixelMask {
+            let pixelated = frame.clampedToExtent().applyingFilter("CIPixellate", parameters: [
+                kCIInputScaleKey: pixelSize,
+                kCIInputCenterKey: CIVector(x: imageRectCI.minX, y: imageRectCI.maxY)
+            ]).cropped(to: imageRectCI)
+            frame = pixelated.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: frame,
+                kCIInputMaskImageKey: pixelMask
+            ]).cropped(to: imageRectCI)
+        }
+
+        let framed = frame.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: underlay,
+            kCIInputMaskImageKey: roundMask
+        ])
+        return overlay.composited(over: framed).cropped(to: CGRect(origin: .zero, size: renderSize))
+    }
+}
+
+enum VideoCodec: Int {
+    case h264 = 0
+    case hevc = 1
+
+    var preset: String {
+        self == .h264 ? AVAssetExportPresetHighestQuality : AVAssetExportPresetHEVCHighestQuality
+    }
+}
+
+enum VideoRenderer {
+    static let exportMaxSize: (CGFloat, CGFloat) = (3840, 2160)
+    static let previewMaxSize: (CGFloat, CGFloat) = (1920, 1200)
+
+    /// Vidéo découpée (début / fin, son) + composition image par image.
+    static func makeComposition(_ doc: EditorDocument, maxSize: (CGFloat, CGFloat)) throws
+        -> (AVMutableComposition, AVMutableVideoComposition) {
+        guard let video = doc.video, let plan = VideoRenderPlan.make(doc, maxSize: maxSize) else {
+            throw VideoError.compositionFailed
+        }
+        let start = max(0, min(doc.trimStart, video.duration))
+        let end = max(start + 0.05, min(doc.trimEnd, video.duration))
+        let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
+                                end: CMTime(seconds: end, preferredTimescale: 600))
+
+        let composition = AVMutableComposition()
+        guard let videoTrack = composition.addMutableTrack(withMediaType: .video,
+                                                           preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw VideoError.compositionFailed
+        }
+        try videoTrack.insertTimeRange(range, of: video.videoTrack, at: .zero)
+        videoTrack.preferredTransform = video.transform
+        if !doc.muted {
+            for audio in video.audioTracks {
+                let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                try track?.insertTimeRange(range, of: audio, at: .zero)
+            }
+        }
+
+        let videoComposition = AVMutableVideoComposition(asset: composition) { request in
+            request.finish(with: plan.compose(request.sourceImage), context: nil)
+        }
+        videoComposition.renderSize = plan.renderSize
+        if video.frameRate > 0 {
+            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, video.frameRate.rounded())))
+        }
+        return (composition, videoComposition)
+    }
+
+    /// Exporte en MP4. `progress` et `completion` sont appelés sur le fil principal.
+    static func export(_ doc: EditorDocument,
+                       to url: URL,
+                       codec: VideoCodec,
+                       progress: @escaping (Double) -> Void,
+                       completion: @escaping (Error?) -> Void) {
+        do {
+            let (composition, videoComposition) = try makeComposition(doc, maxSize: exportMaxSize)
+            guard let session = AVAssetExportSession(asset: composition, presetName: codec.preset) else {
+                throw VideoError.exportFailed("format non pris en charge sur ce Mac")
+            }
+            try? FileManager.default.removeItem(at: url)
+            session.outputURL = url
+            session.outputFileType = .mp4
+            session.videoComposition = videoComposition
+            session.shouldOptimizeForNetworkUse = true
+
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { _ in
+                progress(Double(session.progress))
+            }
+            session.exportAsynchronously {
+                DispatchQueue.main.async {
+                    timer.invalidate()
+                    switch session.status {
+                    case .completed:
+                        progress(1)
+                        completion(nil)
+                    case .cancelled:
+                        completion(VideoError.exportFailed("annulé"))
+                    default:
+                        completion(session.error ?? VideoError.exportFailed("erreur inconnue"))
+                    }
+                }
+            }
+        } catch {
+            completion(error)
+        }
+    }
+}
+
+// MARK: - Aperçu de la vidéo finale
+
+final class VideoPreviewController: NSWindowController, NSWindowDelegate {
+    private static var open: [VideoPreviewController] = []
+    private let player: AVPlayer
+    private var loopObserver: NSObjectProtocol?
+
+    static func show(_ doc: EditorDocument) {
+        do {
+            let (composition, videoComposition) = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize)
+            let item = AVPlayerItem(asset: composition)
+            item.videoComposition = videoComposition
+            let controller = VideoPreviewController(item: item, size: videoComposition.renderSize)
+            open.append(controller)
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+            controller.player.play()
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    private init(item: AVPlayerItem, size: CGSize) {
+        player = AVPlayer(playerItem: item)
+        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        let scale = min(1, screen.width * 0.8 / size.width, screen.height * 0.8 / size.height)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale),
+                              styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                              backing: .buffered,
+                              defer: false)
+        window.title = "Aperçu de la vidéo"
+        window.isReleasedWhenClosed = false
+        window.contentAspectRatio = size
+        let playerView = AVPlayerView()
+        playerView.player = player
+        playerView.controlsStyle = .floating
+        window.contentView = playerView
+        window.center()
+        super.init(window: window)
+        window.delegate = self
+
+        loopObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
+                                                              object: item,
+                                                              queue: .main) { [weak self] _ in
+            self?.player.seek(to: .zero)
+            self?.player.play()
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        player.pause()
+        if let loopObserver { NotificationCenter.default.removeObserver(loopObserver) }
+        DispatchQueue.main.async { Self.open.removeAll { $0 === self } }
+    }
+}

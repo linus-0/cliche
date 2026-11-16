@@ -1,0 +1,538 @@
+import AppKit
+import Combine
+
+/// Zone de dessin de l'éditeur : affiche la composition et gère souris / clavier.
+final class CanvasView: NSView, NSTextFieldDelegate {
+    let doc: EditorDocument
+
+    private var cancellables = Set<AnyCancellable>()
+    private var displayScale: CGFloat = 1
+    private var canvasOrigin: CGPoint = .zero
+    private var currentLayout = CanvasLayout(size: .zero, imageRect: .zero)
+    private var lastTool: Tool
+
+    private enum Drag {
+        case none
+        case creating(id: UUID, start: CGPoint)
+        case moving(id: UUID, last: CGPoint, moved: Bool)
+        case placing(id: UUID, last: CGPoint)
+        case resizing(id: UUID, handle: Int, anchor: CGPoint)
+    }
+    private var drag: Drag = .none
+
+    // Édition de texte en place
+    private var textField: NSTextField?
+    private var editingID: UUID?
+    private var editingIsNew = false
+    private var editingStyle: (RGBA, Int, Bool)?
+
+    init(doc: EditorDocument) {
+        self.doc = doc
+        self.lastTool = doc.tool
+        super.init(frame: .zero)
+        // Depuis macOS 14, une vue peut dessiner hors de ses limites : sans ça, le fond gris
+        // de la zone de dessin recouvrait la barre d'outils et la barre du haut.
+        clipsToBounds = true
+        doc.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.documentChanged() }
+            .store(in: &cancellables)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateGeometry()
+        positionTextField()
+    }
+
+    private func documentChanged() {
+        if doc.tool != lastTool {
+            lastTool = doc.tool
+            if editingID != nil { endEditing() }
+            window?.invalidateCursorRects(for: self)
+            if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        }
+        if let id = editingID {
+            updateGeometry()
+            if let a = doc.annotation(id) {
+                if editingStyle == nil || editingStyle! != (a.color, a.size, a.filled) {
+                    if let field = textField { styleTextField(field, for: a) }
+                }
+                positionTextField()
+            } else {
+                cancelEditing()
+            }
+        }
+        needsDisplay = true
+    }
+
+    // MARK: - Géométrie
+
+    private func updateGeometry() {
+        currentLayout = doc.layout()
+        let size = currentLayout.size
+        guard size.width > 0, size.height > 0 else { return }
+        let margin: CGFloat = 28
+        let availableW = max(bounds.width - margin * 2, 40)
+        let availableH = max(bounds.height - margin * 2, 40)
+        var scale = min(availableW / size.width, availableH / size.height)
+        scale = min(scale, 1 / doc.pixelScale) // jamais au-delà de la taille réelle
+        displayScale = max(scale, 0.02)
+        let w = size.width * displayScale
+        let h = size.height * displayScale
+        canvasOrigin = CGPoint(x: ((bounds.width - w) / 2).rounded(), y: ((bounds.height - h) / 2).rounded())
+    }
+
+    /// Point de la vue → point de la capture (pixels).
+    private func imagePoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x - canvasOrigin.x) / displayScale - currentLayout.imageRect.minX,
+                y: (p.y - canvasOrigin.y) / displayScale - currentLayout.imageRect.minY)
+    }
+
+    /// Point de la capture (pixels) → point de la vue.
+    private func viewPoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x + currentLayout.imageRect.minX) * displayScale + canvasOrigin.x,
+                y: (p.y + currentLayout.imageRect.minY) * displayScale + canvasOrigin.y)
+    }
+
+    private func viewRect(_ r: CGRect) -> CGRect {
+        let origin = viewPoint(r.origin)
+        return CGRect(x: origin.x, y: origin.y, width: r.width * displayScale, height: r.height * displayScale)
+    }
+
+    // MARK: - Dessin
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        updateGeometry()
+
+        NSColor.underPageBackgroundColor.setFill()
+        bounds.intersection(dirtyRect).fill()
+
+        let canvasRect = CGRect(x: canvasOrigin.x,
+                                y: canvasOrigin.y,
+                                width: currentLayout.size.width * displayScale,
+                                height: currentLayout.size.height * displayScale)
+        if doc.background == .transparent {
+            drawChecker(ctx, in: canvasRect)
+        }
+
+        ctx.saveGState()
+        ctx.clip(to: canvasRect)
+        ctx.translateBy(x: canvasOrigin.x, y: canvasOrigin.y)
+        ctx.scaleBy(x: displayScale, y: displayScale)
+        ctx.interpolationQuality = .high
+        Renderer.draw(doc, layout: currentLayout, in: ctx, hiding: editingID)
+        ctx.restoreGState()
+
+        drawSelection(ctx)
+    }
+
+    private func drawChecker(_ ctx: CGContext, in rect: CGRect) {
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        ctx.setFillColor(CGColor(gray: 0.94, alpha: 1))
+        ctx.fill(rect)
+        ctx.setFillColor(CGColor(gray: 0.82, alpha: 1))
+        let cell: CGFloat = 8
+        var y = rect.minY
+        var row = 0
+        while y < rect.maxY {
+            var x = rect.minX + (row % 2 == 0 ? 0 : cell)
+            while x < rect.maxX {
+                ctx.fill(CGRect(x: x, y: y, width: cell, height: cell))
+                x += cell * 2
+            }
+            y += cell
+            row += 1
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawSelection(_ ctx: CGContext) {
+        guard let a = doc.selected, a.id != editingID else { return }
+        let accent = NSColor.controlAccentColor.cgColor
+        ctx.saveGState()
+        if a.kind != .arrow {
+            var outline = viewRect(Renderer.bounds(of: a, scale: doc.pixelScale))
+            if !a.kind.isRectBased { outline = outline.insetBy(dx: -4, dy: -4) }
+            ctx.setStrokeColor(accent)
+            ctx.setLineWidth(1)
+            ctx.setLineDash(phase: 0, lengths: [4, 3])
+            ctx.stroke(outline)
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+        for h in handlePoints(a) {
+            let handle = CGRect(x: h.x - 4.5, y: h.y - 4.5, width: 9, height: 9)
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fillEllipse(in: handle)
+            ctx.setStrokeColor(accent)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: handle)
+        }
+        ctx.restoreGState()
+    }
+
+    private func handlePoints(_ a: Annotation) -> [CGPoint] {
+        if a.kind == .arrow {
+            return a.points.prefix(2).map { viewPoint($0) }
+        }
+        if a.kind.isRectBased {
+            return a.rect.standardized.cornerPoints.map { viewPoint($0) }
+        }
+        return []
+    }
+
+    private func handleIndex(at point: CGPoint, for a: Annotation) -> Int? {
+        for (index, h) in handlePoints(a).enumerated() where hypot(h.x - point.x, h.y - point.y) <= 8 {
+            return index
+        }
+        return nil
+    }
+
+    override func resetCursorRects() {
+        let cursor: NSCursor
+        switch doc.tool {
+        case .select: cursor = .arrow
+        case .text: cursor = .iBeam
+        default: cursor = .crosshair
+        }
+        addCursorRect(bounds, cursor: cursor)
+    }
+
+    // MARK: - Souris
+
+    override func mouseDown(with event: NSEvent) {
+        if editingID != nil {
+            endEditing()
+            return
+        }
+        window?.makeFirstResponder(self)
+        updateGeometry()
+        let vp = convert(event.locationInWindow, from: nil)
+        let p = imagePoint(vp)
+        let tolerance = 6 / displayScale
+
+        // 1. Poignées de l'annotation sélectionnée
+        if let selected = doc.selected, let handle = handleIndex(at: vp, for: selected) {
+            doc.pushUndo()
+            let anchor: CGPoint
+            if selected.kind == .arrow {
+                anchor = selected.points[1 - handle]
+            } else {
+                anchor = selected.rect.standardized.cornerPoints[(handle + 2) % 4]
+            }
+            drag = .resizing(id: selected.id, handle: handle, anchor: anchor)
+            return
+        }
+
+        // 2. Double-clic sur un texte : édition
+        if event.clickCount == 2, let hit = doc.hitTest(p, tolerance: tolerance), hit.kind == .text {
+            doc.selectedID = hit.id
+            doc.pushUndo()
+            beginEditing(hit.id, isNew: false)
+            return
+        }
+
+        // 3. Outil sélection : choisir / déplacer
+        if doc.tool == .select {
+            if let hit = doc.hitTest(p, tolerance: tolerance) {
+                doc.selectedID = hit.id
+                doc.pushUndo()
+                drag = .moving(id: hit.id, last: p, moved: false)
+            } else {
+                doc.selectedID = nil
+            }
+            return
+        }
+
+        // 4. Outil de dessin : on peut encore attraper l'annotation sélectionnée par son contour
+        if let selected = doc.selected,
+           Renderer.hits(selected, p, tolerance: tolerance, scale: doc.pixelScale, interior: false) {
+            doc.pushUndo()
+            drag = .moving(id: selected.id, last: p, moved: false)
+            return
+        }
+
+        // 5. Nouvelle annotation
+        doc.pushUndo()
+        var a = doc.newAnnotation(kind: doc.tool)
+        switch doc.tool {
+        case .text:
+            let fontSize = Metrics.fontSize(a.size) * doc.pixelScale
+            a.rect = CGRect(x: p.x, y: p.y - fontSize * 0.65, width: 0, height: 0)
+            doc.add(a)
+            doc.selectedID = a.id
+            beginEditing(a.id, isNew: true)
+            return
+        case .step:
+            a.points = [p]
+            a.number = doc.nextStepNumber()
+            doc.add(a)
+            doc.selectedID = a.id
+            drag = .placing(id: a.id, last: p)
+            return
+        case .arrow:
+            a.points = [p, p]
+        case .pen, .highlighter:
+            a.points = [p]
+        default:
+            a.rect = CGRect(origin: p, size: .zero)
+        }
+        doc.add(a)
+        doc.selectedID = a.id
+        drag = .creating(id: a.id, start: p)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let p = imagePoint(convert(event.locationInWindow, from: nil))
+        let shift = event.modifierFlags.contains(.shift)
+        let minStep = 1.5 / displayScale
+
+        switch drag {
+        case .none:
+            break
+        case let .creating(id, start):
+            doc.update(id) { a in
+                switch a.kind {
+                case .arrow:
+                    a.points[1] = shift ? Self.snap45(from: start, to: p) : p
+                case .pen, .highlighter:
+                    if shift {
+                        a.points = [start, p]
+                    } else if let last = a.points.last, last.distance(to: p) >= minStep {
+                        a.points.append(p)
+                    }
+                default:
+                    a.rect = shift ? Self.squareRect(from: start, to: p) : CGRect(from: start, to: p)
+                }
+            }
+        case let .moving(id, last, _):
+            let dx = p.x - last.x
+            let dy = p.y - last.y
+            doc.update(id) { $0.translate(dx: dx, dy: dy) }
+            drag = .moving(id: id, last: p, moved: true)
+        case let .placing(id, last):
+            let dx = p.x - last.x
+            let dy = p.y - last.y
+            doc.update(id) { $0.translate(dx: dx, dy: dy) }
+            drag = .placing(id: id, last: p)
+        case let .resizing(id, handle, anchor):
+            doc.update(id) { a in
+                if a.kind == .arrow {
+                    a.points[handle] = shift ? Self.snap45(from: anchor, to: p) : p
+                } else {
+                    a.rect = shift ? Self.squareRect(from: anchor, to: p) : CGRect(from: anchor, to: p)
+                }
+            }
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        switch drag {
+        case let .creating(id, _):
+            if let a = doc.annotation(id), isTooSmall(a) {
+                doc.remove(id)
+                doc.discardLastUndo()
+            }
+        case let .moving(_, _, moved):
+            if !moved { doc.discardLastUndo() }
+        default:
+            break
+        }
+        drag = .none
+    }
+
+    private func isTooSmall(_ a: Annotation) -> Bool {
+        let minimum = 4 / displayScale
+        switch a.kind {
+        case .arrow:
+            return a.points.count < 2 || a.points[0].distance(to: a.points[1]) < minimum * 2
+        case .pen, .highlighter:
+            return a.points.count < 2
+        default:
+            let r = a.rect.standardized
+            return r.width < minimum || r.height < minimum
+        }
+    }
+
+    private static func snap45(from a: CGPoint, to b: CGPoint) -> CGPoint {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let step = CGFloat.pi / 4
+        let angle = (atan2(dy, dx) / step).rounded() * step
+        let length = hypot(dx, dy)
+        return CGPoint(x: a.x + cos(angle) * length, y: a.y + sin(angle) * length)
+    }
+
+    private static func squareRect(from a: CGPoint, to b: CGPoint) -> CGRect {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let side = max(abs(dx), abs(dy))
+        let end = CGPoint(x: a.x + (dx < 0 ? -side : side), y: a.y + (dy < 0 ? -side : side))
+        return CGRect(from: a, to: end)
+    }
+
+    // MARK: - Clavier
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 51, 117: // Retour arrière, Suppr
+            doc.deleteSelected()
+            return
+        case 53: // Échap
+            doc.selectedID = nil
+            return
+        case 123, 124, 125, 126: // Flèches : déplacer de 1 point (10 avec Maj)
+            if let id = doc.selectedID {
+                let step = (event.modifierFlags.contains(.shift) ? 10 : 1) * doc.pixelScale
+                var dx: CGFloat = 0
+                var dy: CGFloat = 0
+                switch event.keyCode {
+                case 123: dx = -step
+                case 124: dx = step
+                case 125: dy = step
+                default: dy = -step
+                }
+                doc.pushUndo()
+                doc.update(id) { $0.translate(dx: dx, dy: dy) }
+                return
+            }
+        default:
+            break
+        }
+
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+        if modifiers.isEmpty,
+           let characters = event.charactersIgnoringModifiers?.lowercased(),
+           let tool = Tool.allCases.first(where: { $0.key == characters }) {
+            doc.tool = tool
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    // ⌘C / ⌘V traités ici directement : la vue SwiftUI parente pourrait sinon intercepter ces commandes.
+    @objc func copy(_ sender: Any?) {
+        (window?.windowController as? EditorWindowController)?.copyImage()
+    }
+
+    @objc func paste(_ sender: Any?) {
+        (NSApp.delegate as? AppDelegate)?.pasteFromClipboard(sender)
+    }
+
+    // MARK: - Texte
+
+    private func beginEditing(_ id: UUID, isNew: Bool) {
+        guard let a = doc.annotation(id) else { return }
+        editingID = id
+        editingIsNew = isNew
+
+        let field = NSTextField(string: a.text)
+        field.isBordered = false
+        field.isBezeled = false
+        field.focusRingType = .none
+        field.delegate = self
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        styleTextField(field, for: a)
+        addSubview(field)
+        textField = field
+        positionTextField()
+        window?.makeFirstResponder(field)
+        needsDisplay = true
+    }
+
+    private func styleTextField(_ field: NSTextField, for a: Annotation) {
+        editingStyle = (a.color, a.size, a.filled)
+        let fontSize = Metrics.fontSize(a.size) * doc.pixelScale * displayScale
+        field.font = Renderer.roundedFont(size: max(fontSize, 6))
+        if a.filled {
+            field.drawsBackground = true
+            field.backgroundColor = a.color.nsColor
+            field.textColor = a.color.luminance > 0.65 ? NSColor.black : NSColor.white
+        } else {
+            field.drawsBackground = false
+            field.textColor = a.color.nsColor
+        }
+    }
+
+    private func positionTextField() {
+        guard let field = textField, let id = editingID, let a = doc.annotation(id) else { return }
+        let layout = Renderer.textLayout(a, s: doc.pixelScale)
+        let origin = viewPoint(CGPoint(x: layout.box.minX + layout.inset.width, y: layout.box.minY + layout.inset.height))
+        field.sizeToFit()
+        let width = max(field.frame.width + 16, 60)
+        field.frame = CGRect(x: origin.x - 2, y: origin.y - 1, width: width, height: field.frame.height)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = textField, let id = editingID else { return }
+        let text = field.stringValue
+        doc.update(id) { $0.text = text }
+        positionTextField()
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        finishEditing()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) ||
+            commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            endEditing()
+            return true
+        }
+        return false
+    }
+
+    private func endEditing() {
+        window?.makeFirstResponder(self)
+        finishEditing()
+    }
+
+    private func finishEditing() {
+        guard let id = editingID, let field = textField else { return }
+        editingID = nil
+        textField = nil
+        editingStyle = nil
+        let text = field.stringValue
+        field.delegate = nil
+        field.isHidden = true
+        // Retrait différé : on peut être appelé pendant la notification de fin d'édition du champ.
+        DispatchQueue.main.async { field.removeFromSuperview() }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            doc.remove(id)
+            if editingIsNew { doc.discardLastUndo() }
+        } else {
+            doc.update(id) { $0.text = text }
+        }
+        needsDisplay = true
+    }
+
+    private func cancelEditing() {
+        guard let field = textField else { return }
+        editingID = nil
+        textField = nil
+        editingStyle = nil
+        field.delegate = nil
+        field.removeFromSuperview()
+        window?.makeFirstResponder(self)
+    }
+}
