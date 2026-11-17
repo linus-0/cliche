@@ -75,7 +75,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         onClose?(self)
     }
 
-    /// Raccourcis de l'éditeur d'enregistrement : Espace (lecture), Suppr, flèches (image par image).
+    /// Raccourcis de l'éditeur d'enregistrement : Espace (lecture), C (couper), Suppr, flèches (image par image).
     private func installKeyMonitor(state: RecordingEditorState) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak state] event in
             guard let self, let state, let window = self.window, event.window === window,
@@ -83,6 +83,15 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                   !(window.firstResponder is NSText),
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
             let step = event.modifierFlags.contains(.shift) ? 1.0 : 1.0 / 30
+            if event.charactersIgnoringModifiers?.lowercased() == "c" {
+                // C : coupe le passage et le zoom à la tête de lecture.
+                if state.cut(atOutput: state.currentTime) {
+                    state.selectedSegmentID = nil
+                } else {
+                    NSSound.beep()
+                }
+                return nil
+            }
             switch event.keyCode {
             case 49: // espace
                 state.togglePlay()

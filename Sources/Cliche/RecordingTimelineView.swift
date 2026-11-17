@@ -304,12 +304,12 @@ struct RecordingTimelineView: View {
             Button {
                 focused = true
                 // Le passage créé devient la seule sélection (comme après un clic sur un bloc).
-                if state.splitClip(atOutput: state.currentTime) { state.selectedSegmentID = nil }
+                if state.cut(atOutput: state.currentTime) { state.selectedSegmentID = nil }
             } label: {
                 Label("Couper", systemImage: "scissors")
             }
             .disabled(!canSplit)
-            .help(canSplit ? "Couper le passage en deux à la tête de lecture"
+            .help(canSplit ? "Couper le passage et le zoom en deux à la tête de lecture (C)"
                            : "Place la tête de lecture à l'endroit où couper (pas trop près d'un bord)")
 
             speedMenu(compact: compact)
@@ -395,12 +395,7 @@ struct RecordingTimelineView: View {
     }
 
     private var canSplit: Bool {
-        let timeline = state.timeline
-        guard let index = timeline.clipIndex(output: state.currentTime) else { return false }
-        let clip = timeline.clips[index]
-        let cut = timeline.sourceTime(output: state.currentTime)
-        return cut - clip.start >= RecordingEditorState.minimumClipLength
-            && clip.end - cut >= RecordingEditorState.minimumClipLength
+        state.canCut(atOutput: state.currentTime)
     }
 
     /// Même règle que `addZoom(atOutput:)` : pas dans un zoom existant, et assez de place avant le suivant.

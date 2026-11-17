@@ -107,3 +107,86 @@ import Testing
     #expect(track.rawPosition(at: 9) == CGPoint(x: 1, y: 0.5))
     #expect(CursorTrack.empty.rawPosition(at: 1) == nil)
 }
+
+@Test func couperScindeAussiLeZoom() throws {
+    let track = CursorTrack(samples: [CursorSample(t: 0, x: 0.2, y: 0.4), CursorSample(t: 10, x: 0.8, y: 0.6)])
+    let state = RecordingEditorState(duration: 10, track: track)
+    state.edit.segments = [ZoomSegment(start: 2, end: 6, scale: 2.5, centerX: 0.3, centerY: 0.3, isAutomatic: true)]
+
+    #expect(state.canCut(atOutput: 4))
+    #expect(state.cut(atOutput: 4))
+    #expect(state.edit.clips.map(\.start) == [0, 4])
+    #expect(state.edit.segments.map(\.start) == [2, 4])
+    #expect(state.edit.segments.map(\.end) == [4, 6])
+    #expect(state.edit.segments.allSatisfy { $0.scale == 2.5 && !$0.isAutomatic })
+    #expect(state.edit.segments[0].id != state.edit.segments[1].id)
+    // La seconde moitié vise la position de la souris à l'instant de la coupe.
+    #expect(abs(state.edit.segments[1].centerX - 0.44) < 0.0001)
+    #expect(state.edit.segments[0].centerX == 0.3)
+
+    // Une seule annulation défait les deux coupes.
+    state.undo()
+    #expect(state.edit.clips.count == 1)
+    #expect(state.edit.segments.count == 1)
+    #expect(state.edit.segments[0].isAutomatic)
+}
+
+@Test func couperHorsDUnZoomOuTropPresDUnBord() {
+    let state = RecordingEditorState(duration: 10, track: .empty)
+    state.edit.segments = [ZoomSegment(start: 2, end: 6, scale: 2)]
+
+    // Hors de tout zoom : seul le passage est coupé.
+    #expect(state.cut(atOutput: 8))
+    #expect(state.edit.clips.count == 2)
+    #expect(state.edit.segments.count == 1)
+
+    // Trop près du bord du zoom : le zoom reste entier, le passage est coupé.
+    #expect(state.cut(atOutput: 2.1))
+    #expect(state.edit.clips.count == 3)
+    #expect(state.edit.segments.count == 1)
+
+    // Sur une coupe existante, mais au milieu du zoom... rien à couper côté passage à 8, ni côté zoom.
+    #expect(!state.canCut(atOutput: 8))
+    #expect(!state.cut(atOutput: 8))
+
+    // Tout au bord de la vidéo : rien.
+    #expect(!state.cut(atOutput: 0.02))
+}
+
+@Test func couperSeulementLeZoomSurUneJonction() {
+    let state = RecordingEditorState(duration: 10, track: .empty)
+    state.splitClip(atOutput: 4)
+    state.edit.segments = [ZoomSegment(start: 2, end: 6, scale: 2)]
+    // À la jonction de deux passages, le passage ne peut pas être recoupé mais le zoom, oui.
+    #expect(state.cut(atOutput: 4))
+    #expect(state.edit.clips.count == 2)
+    #expect(state.edit.segments.map(\.start) == [2, 4])
+}
+
+@Test func zoomCoupeSansACoupALaJonction() {
+    // Souris qui se déplace doucement ; un zoom de 2 à 8 s, coupé à 5 s.
+    let samples = stride(from: 0.0, through: 10.0, by: 0.1).map { CursorSample(t: $0, x: 0.3 + $0 * 0.03, y: 0.5) }
+    let state = RecordingEditorState(duration: 10, track: CursorTrack(samples: samples))
+    state.edit.segments = [ZoomSegment(start: 2, end: 8, scale: 2, centerX: 0.36, centerY: 0.5)]
+
+    func camera() -> CameraPath {
+        let cursor = CursorPath(track: state.track, settings: state.edit.cursor, duration: 10)
+        return CameraPath(segments: state.edit.segments, cursor: cursor, settings: state.edit.zoom, duration: 10)
+    }
+    let before = camera()
+    #expect(state.cut(atOutput: 5))
+    let after = camera()
+
+    // Autour de la coupe, la vue reste zoomée et se déplace sans saut.
+    var previous = after.state(at: 4.5)
+    for step in 1...120 {
+        let t = 4.5 + Double(step) / 120
+        let current = after.state(at: t)
+        #expect(current.scale > 1.95, "dézoom à \(t) s : \(current.scale)")
+        #expect(abs(current.centerX - previous.centerX) < 0.004, "saut à \(t) s")
+        #expect(abs(current.centerY - previous.centerY) < 0.004, "saut à \(t) s")
+        previous = current
+    }
+    // Avant la coupe, rien ne change.
+    #expect(abs(after.state(at: 3.5).centerX - before.state(at: 3.5).centerX) < 0.01)
+}

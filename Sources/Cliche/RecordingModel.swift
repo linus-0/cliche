@@ -279,7 +279,7 @@ struct ClipTimeline {
 
 /// Tout ce que l'éditeur d'un enregistrement partage entre la lecture, la ligne de temps et les réglages.
 ///
-/// Annulation : les actions ponctuelles (`splitClip`, `removeClip`, `setClipSpeed`, `addZoom`, `removeZoom`,
+/// Annulation : les actions ponctuelles (`cut`, `splitClip`, `removeClip`, `setClipSpeed`, `addZoom`, `removeZoom`,
 /// `regenerateAutoZooms`) s'enregistrent elles-mêmes. Pour un réglage continu (glisser un bloc, bouger
 /// un curseur de réglage), l'interface appelle `registerUndo()` une fois au début du geste, puis modifie `edit`.
 final class RecordingEditorState: ObservableObject {
@@ -368,20 +368,75 @@ final class RecordingEditorState: ObservableObject {
 
     // MARK: Passages
 
+    /// Passage qu'une coupe à l'instant de sortie `time` scinderait ; nil si elle tombe trop près d'un bord.
+    private func clipToSplit(atOutput time: Double) -> (index: Int, source: Double)? {
+        let timeline = self.timeline
+        guard let index = timeline.clipIndex(output: time) else { return nil }
+        let clip = edit.clips[index]
+        let cut = timeline.sourceTime(output: time)
+        guard cut - clip.start >= Self.minimumClipLength, clip.end - cut >= Self.minimumClipLength else { return nil }
+        return (index, cut)
+    }
+
+    /// Zoom qu'une coupe au temps source `time` scinderait ; nil s'il n'y en a pas ou si un morceau serait trop court.
+    private func zoomToSplit(atSource time: Double) -> Int? {
+        edit.segments.firstIndex { segment in
+            time - segment.start >= Self.minimumZoomLength && segment.end - time >= Self.minimumZoomLength
+        }
+    }
+
+    private func performSplitClip(_ target: (index: Int, source: Double)) {
+        let clip = edit.clips[target.index]
+        var first = clip
+        first.end = target.source
+        let second = Clip(start: target.source, end: clip.end, speed: clip.speed)
+        edit.clips.replaceSubrange(target.index...target.index, with: [first, second])
+        selectedClipID = second.id
+    }
+
+    /// Les deux moitiés deviennent des zooms manuels, réglables séparément. La seconde vise l'endroit
+    /// où se trouve la souris à l'instant de la coupe : la vue ne saute pas.
+    private func performSplitZoom(_ index: Int, atSource time: Double) {
+        let segment = edit.segments[index]
+        var first = segment
+        first.end = time
+        first.isAutomatic = false
+        var second = segment
+        second.id = UUID()
+        second.start = time
+        second.isAutomatic = false
+        if let focus = track.rawPosition(at: time) {
+            second.centerX = min(max(focus.x, 0), 1)
+            second.centerY = min(max(focus.y, 0), 1)
+        }
+        edit.segments.replaceSubrange(index...index, with: [first, second])
+    }
+
     /// Coupe en deux le passage lu à l'instant de sortie `time`. Renvoie faux si la coupe est trop près d'un bord.
     @discardableResult
     func splitClip(atOutput time: Double) -> Bool {
-        let timeline = self.timeline
-        guard let index = timeline.clipIndex(output: time) else { return false }
-        let clip = edit.clips[index]
-        let cut = timeline.sourceTime(output: time)
-        guard cut - clip.start >= Self.minimumClipLength, clip.end - cut >= Self.minimumClipLength else { return false }
+        guard let target = clipToSplit(atOutput: time) else { return false }
         registerUndo()
-        var first = clip
-        first.end = cut
-        let second = Clip(start: cut, end: clip.end, speed: clip.speed)
-        edit.clips.replaceSubrange(index...index, with: [first, second])
-        selectedClipID = second.id
+        performSplitClip(target)
+        return true
+    }
+
+    /// Vrai si `cut(atOutput:)` a quelque chose à couper à cet instant.
+    func canCut(atOutput time: Double) -> Bool {
+        clipToSplit(atOutput: time) != nil || zoomToSplit(atSource: timeline.sourceTime(output: time)) != nil
+    }
+
+    /// Coupe à l'instant de sortie `time` le passage ET le zoom qui s'y trouvent, en une seule annulation.
+    /// Renvoie faux si rien n'a pu être coupé (trop près d'un bord).
+    @discardableResult
+    func cut(atOutput time: Double) -> Bool {
+        let source = timeline.sourceTime(output: time)
+        let clip = clipToSplit(atOutput: time)
+        let zoom = zoomToSplit(atSource: source)
+        guard clip != nil || zoom != nil else { return false }
+        registerUndo()
+        if let clip { performSplitClip(clip) }
+        if let zoom { performSplitZoom(zoom, atSource: source) }
         return true
     }
 

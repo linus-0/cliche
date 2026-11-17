@@ -100,13 +100,14 @@ Pendant l'enregistrement, Cliché n'enregistre pas le curseur dans l'image : il 
 | Touche | Action |
 |---|---|
 | Espace | Lecture / pause |
+| C | Couper à la tête de lecture (le passage et le zoom en cours) |
 | ← / → | Reculer / avancer d'une image (d'une seconde avec ⇧) |
 | ⌫ | Supprimer le zoom ou le passage sélectionné |
 | ⌘Z / ⇧⌘Z | Annuler / Rétablir |
 
 - **Zooms** : un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom) et la vue suit la souris. Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer ; le bouton **Zoom** en ajoute un à la tête de lecture. Dans le panneau de droite : force, durée d'entrée et de sortie, temps passé zoomé après un clic, suivi de la souris, flou de mouvement.
 - **Curseur** : taille, lissage du mouvement, effet au clic, masquage quand la souris ne bouge plus.
-- **Coupes** : **Couper** scinde la vidéo à la tête de lecture ; sélectionne ensuite un passage pour le supprimer ou changer sa vitesse (de ×0,5 à ×4). Glisse le bord d'un passage pour le rogner.
+- **Coupes** : **Couper** (ou la touche **C**) scinde la vidéo à la tête de lecture, ainsi que le zoom qui s'y trouve. Sélectionne ensuite un passage pour le supprimer ou changer sa vitesse (de ×0,5 à ×4), ou une moitié de zoom pour la supprimer ou régler sa force. Glisse le bord d'un passage pour le rogner.
 - **Fond, cadre, recadrage** : comme pour une image (marge, coins arrondis, ombre, format).
 - **Export** : **Copier** met la vidéo dans le presse-papiers ; **Enregistrer…** propose MP4 (H.264 ou HEVC) ou GIF animé.
 
