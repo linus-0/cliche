@@ -1,0 +1,502 @@
+import AppKit
+import Combine
+
+// Socle commun des enregistrements d'écran : données enregistrées, réglages de montage et état
+// de l'éditeur. Conventions partagées par tout le code d'enregistrement :
+//
+// - Temps : en secondes. Le « temps source » part de la première image du fichier vidéo ;
+//   le « temps de sortie » est celui de la vidéo montée (après coupes et changements de vitesse).
+// - Positions normalisées : 0…1 dans la zone enregistrée, origine en haut à gauche, y vers le bas.
+//   Une valeur hors de 0…1 signifie que la souris est sortie de la zone.
+// - Coordonnées d'écran « globales » : en points, origine en haut à gauche de l'écran principal,
+//   y vers le bas (celles de CGWindow et de CGDisplayBounds).
+
+// MARK: - Ce qui est enregistré
+
+struct CursorSample: Codable, Equatable {
+    var t: Double
+    var x: Double
+    var y: Double
+}
+
+struct CursorClick: Codable, Equatable {
+    var t: Double
+    var x: Double
+    var y: Double
+    /// 0 = bouton gauche, 1 = bouton droit, 2 = autre.
+    var button: Int = 0
+}
+
+/// Une forme de curseur (flèche, main, barre de texte…) vue pendant l'enregistrement.
+struct CursorShape: Codable, Equatable {
+    var id: Int
+    var png: Data
+    /// Taille de l'image, en points.
+    var width: Double
+    var height: Double
+    /// Point actif, en points depuis le coin haut gauche de l'image.
+    var hotspotX: Double
+    var hotspotY: Double
+}
+
+struct CursorShapeChange: Codable, Equatable {
+    var t: Double
+    var shape: Int
+}
+
+struct CursorTrack: Codable, Equatable {
+    /// Positions de la souris, triées par temps.
+    var samples: [CursorSample] = []
+    /// Instants où un bouton a été enfoncé, triés par temps.
+    var clicks: [CursorClick] = []
+    var shapes: [CursorShape] = []
+    /// Forme en vigueur à partir de `t`, triées par temps.
+    var shapeChanges: [CursorShapeChange] = []
+
+    static let empty = CursorTrack()
+
+    /// Position brute (non lissée) à l'instant `t`, interpolée entre deux mesures.
+    func rawPosition(at t: Double) -> CGPoint? {
+        guard let first = samples.first, let last = samples.last else { return nil }
+        if t <= first.t { return CGPoint(x: first.x, y: first.y) }
+        if t >= last.t { return CGPoint(x: last.x, y: last.y) }
+        var low = 0
+        var high = samples.count - 1
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if samples[middle].t <= t { low = middle } else { high = middle }
+        }
+        let a = samples[low]
+        let b = samples[high]
+        let k = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0
+        return CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k)
+    }
+}
+
+struct RecordingInfo: Codable, Equatable {
+    var version = 1
+    /// Taille de la vidéo, en pixels.
+    var pixelWidth: Int
+    var pixelHeight: Int
+    /// Taille de la zone enregistrée, en points.
+    var pointWidth: Double
+    var pointHeight: Double
+    var duration: Double
+    var fps: Int
+    /// "display", "area" ou "window".
+    var kind: String
+    var createdAt: Date
+
+    /// Pixels par point (2 sur un écran Retina).
+    var scale: Double { pointWidth > 0 ? Double(pixelWidth) / pointWidth : 1 }
+}
+
+/// Noms des fichiers d'un enregistrement (un dossier par enregistrement).
+enum RecordingFiles {
+    static let video = "video.mov"
+    static let cursor = "cursor.json"
+    static let info = "info.json"
+    static let edit = "edit.json"
+}
+
+// MARK: - Ce qu'on enregistre
+
+enum RecordingChoice {
+    case display(NSScreen)
+    /// Rectangle en coordonnées globales, contenu dans cet écran.
+    case area(NSScreen, CGRect)
+    case webPage
+}
+
+enum RecordingTarget: Equatable {
+    case display(CGDirectDisplayID)
+    /// `rect` : coordonnées globales, contenu dans cet écran.
+    case area(displayID: CGDirectDisplayID, rect: CGRect)
+    /// `frame` : cadre de la fenêtre ; `crop` : partie de la fenêtre à garder. Les deux en coordonnées globales.
+    case window(windowID: CGWindowID, frame: CGRect, crop: CGRect)
+
+    /// Zone enregistrée, en coordonnées globales. Sert à normaliser les positions de la souris.
+    var regionRect: CGRect {
+        switch self {
+        case .display(let id): return CGDisplayBounds(id)
+        case .area(_, let rect): return rect
+        case .window(_, _, let crop): return crop
+        }
+    }
+
+    var kind: String {
+        switch self {
+        case .display: return "display"
+        case .area: return "area"
+        case .window: return "window"
+        }
+    }
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    }
+
+    /// Cadre de l'écran en coordonnées globales (origine en haut à gauche de l'écran principal).
+    var globalFrame: CGRect { CGDisplayBounds(displayID) }
+}
+
+// MARK: - Réglages de montage
+
+/// Un zoom, en temps source.
+struct ZoomSegment: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+    /// Agrandissement (1 = pas de zoom).
+    var scale: Double
+    /// Vrai : la vue suit la souris pendant le zoom. Faux : elle reste centrée sur `centerX/centerY`.
+    var followsCursor = true
+    /// Point visé, en position normalisée (là où a eu lieu le clic).
+    var centerX = 0.5
+    var centerY = 0.5
+    /// Créé automatiquement à partir des clics (remplacé quand on recalcule les zooms).
+    var isAutomatic = false
+}
+
+struct ZoomSettings: Codable, Equatable {
+    var enabled = true
+    /// Force des zooms automatiques, de 1,2 à 4.
+    var scale = 2.0
+    /// Durée de l'entrée dans un zoom, en secondes.
+    var easeIn = 0.7
+    /// Durée de la sortie, en secondes.
+    var easeOut = 0.8
+    /// Temps passé zoomé après le dernier clic, en secondes.
+    var hold = 1.8
+    /// Deux clics séparés de moins que cela restent dans le même zoom, en secondes.
+    var mergeGap = 2.5
+    /// 0 = la vue reste où elle est tant que la souris est visible ; 1 = elle suit la souris de près.
+    var follow = 0.5
+    /// Flou de mouvement pendant les déplacements de la vue, de 0 à 1.
+    var motionBlur = 0.0
+}
+
+struct CursorSettings: Codable, Equatable {
+    var visible = true
+    /// Taille du curseur, de 0,5 à 4 (1 = taille réelle).
+    var size = 1.5
+    /// Lissage du mouvement, de 0 (aucun) à 1 (très doux).
+    var smoothing = 0.5
+    /// Onde affichée à chaque clic.
+    var clickEffect = true
+    /// Taille de l'onde, de 0,5 à 3.
+    var clickEffectSize = 1.0
+    /// Le curseur disparaît quand la souris ne bouge plus.
+    var hideWhenIdle = false
+    /// Délai avant disparition, en secondes.
+    var idleDelay = 2.0
+}
+
+/// Un passage gardé de la vidéo, en temps source, avec sa vitesse de lecture.
+struct Clip: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+    var speed = 1.0
+
+    /// Durée dans la vidéo montée.
+    var outputDuration: Double { max(0, end - start) / max(speed, 0.01) }
+}
+
+struct RecordingEdit: Codable, Equatable {
+    var zoom = ZoomSettings()
+    var cursor = CursorSettings()
+    /// Triés par début, sans chevauchement.
+    var segments: [ZoomSegment] = []
+    /// Dans l'ordre de la vidéo source, sans chevauchement.
+    var clips: [Clip] = []
+}
+
+// MARK: - Correspondance entre temps source et temps de sortie
+
+struct ClipTimeline {
+    let clips: [Clip]
+    /// Début de chaque passage dans la vidéo montée.
+    let outputStarts: [Double]
+    let outputDuration: Double
+
+    init(clips: [Clip]) {
+        self.clips = clips
+        var starts: [Double] = []
+        var total = 0.0
+        for clip in clips {
+            starts.append(total)
+            total += clip.outputDuration
+        }
+        outputStarts = starts
+        outputDuration = total
+    }
+
+    /// Passage lu à l'instant de sortie `t` (le dernier si `t` dépasse la fin).
+    func clipIndex(output t: Double) -> Int? {
+        guard !clips.isEmpty else { return nil }
+        for index in clips.indices.reversed() where t >= outputStarts[index] { return index }
+        return 0
+    }
+
+    func sourceTime(output t: Double) -> Double {
+        guard let index = clipIndex(output: t) else { return 0 }
+        let clip = clips[index]
+        let local = max(0, t - outputStarts[index]) * clip.speed
+        return min(clip.start + local, clip.end)
+    }
+
+    /// Instant de sortie où l'on voit le temps source `t` ; nil s'il a été coupé.
+    func outputTime(source t: Double) -> Double? {
+        for (index, clip) in clips.enumerated() where t >= clip.start && t <= clip.end {
+            return outputStarts[index] + (t - clip.start) / max(clip.speed, 0.01)
+        }
+        return nil
+    }
+
+    /// Comme `outputTime(source:)`, mais un temps coupé est ramené au bord gardé le plus proche.
+    func nearestOutputTime(source t: Double) -> Double {
+        if let exact = outputTime(source: t) { return exact }
+        var best = 0.0
+        var bestDistance = Double.infinity
+        for (index, clip) in clips.enumerated() {
+            for (edge, output) in [(clip.start, outputStarts[index]),
+                                   (clip.end, outputStarts[index] + clip.outputDuration)] {
+                let distance = abs(edge - t)
+                if distance < bestDistance {
+                    bestDistance = distance
+                    best = output
+                }
+            }
+        }
+        return best
+    }
+}
+
+// MARK: - État de l'éditeur d'enregistrement
+
+/// Tout ce que l'éditeur d'un enregistrement partage entre la lecture, la ligne de temps et les réglages.
+///
+/// Annulation : les actions ponctuelles (`splitClip`, `removeClip`, `setClipSpeed`, `addZoom`, `removeZoom`,
+/// `regenerateAutoZooms`) s'enregistrent elles-mêmes. Pour un réglage continu (glisser un bloc, bouger
+/// un curseur de réglage), l'interface appelle `registerUndo()` une fois au début du geste, puis modifie `edit`.
+final class RecordingEditorState: ObservableObject {
+    static let minimumClipLength = 0.1
+    static let minimumZoomLength = 0.3
+    static let speeds: [Double] = [0.5, 1, 1.5, 2, 3, 4]
+
+    @Published var edit: RecordingEdit
+    /// Tête de lecture, en temps de sortie.
+    @Published var currentTime: Double = 0
+    @Published var isPlaying = false
+    @Published var selectedSegmentID: UUID?
+    @Published var selectedClipID: UUID?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+
+    /// Durée de la vidéo source.
+    let duration: Double
+    let track: CursorTrack
+
+    /// Branchés par l'éditeur : déplacer la lecture, lire / mettre en pause, calculer les zooms automatiques.
+    var onSeek: ((Double) -> Void)?
+    var onTogglePlay: (() -> Void)?
+    var autoZoomProvider: ((ZoomSettings) -> [ZoomSegment])?
+
+    private var undoStack: [RecordingEdit] = [] {
+        didSet { canUndo = !undoStack.isEmpty }
+    }
+    private var redoStack: [RecordingEdit] = [] {
+        didSet { canRedo = !redoStack.isEmpty }
+    }
+
+    init(duration: Double, track: CursorTrack, edit: RecordingEdit? = nil) {
+        self.duration = max(duration, 0.05)
+        self.track = track
+        var initial = edit ?? RecordingEdit()
+        if initial.clips.isEmpty {
+            initial.clips = [Clip(start: 0, end: self.duration)]
+        }
+        self.edit = initial
+    }
+
+    var timeline: ClipTimeline { ClipTimeline(clips: edit.clips) }
+    var outputDuration: Double { timeline.outputDuration }
+    var hasCursor: Bool { !track.samples.isEmpty }
+
+    // MARK: Lecture
+
+    func seek(toOutput time: Double) {
+        let clamped = max(0, min(time, outputDuration))
+        currentTime = clamped
+        onSeek?(clamped)
+    }
+
+    func togglePlay() {
+        onTogglePlay?()
+    }
+
+    // MARK: Annulation
+
+    func registerUndo() {
+        undoStack.append(edit)
+        if undoStack.count > 100 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(edit)
+        edit = previous
+        validateSelection()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(edit)
+        edit = next
+        validateSelection()
+    }
+
+    private func validateSelection() {
+        if let id = selectedSegmentID, !edit.segments.contains(where: { $0.id == id }) { selectedSegmentID = nil }
+        if let id = selectedClipID, !edit.clips.contains(where: { $0.id == id }) { selectedClipID = nil }
+        currentTime = min(currentTime, outputDuration)
+    }
+
+    // MARK: Passages
+
+    /// Coupe en deux le passage lu à l'instant de sortie `time`. Renvoie faux si la coupe est trop près d'un bord.
+    @discardableResult
+    func splitClip(atOutput time: Double) -> Bool {
+        let timeline = self.timeline
+        guard let index = timeline.clipIndex(output: time) else { return false }
+        let clip = edit.clips[index]
+        let cut = timeline.sourceTime(output: time)
+        guard cut - clip.start >= Self.minimumClipLength, clip.end - cut >= Self.minimumClipLength else { return false }
+        registerUndo()
+        var first = clip
+        first.end = cut
+        let second = Clip(start: cut, end: clip.end, speed: clip.speed)
+        edit.clips.replaceSubrange(index...index, with: [first, second])
+        selectedClipID = second.id
+        return true
+    }
+
+    /// Retire un passage (il doit en rester au moins un).
+    @discardableResult
+    func removeClip(_ id: UUID) -> Bool {
+        guard edit.clips.count > 1, let index = edit.clips.firstIndex(where: { $0.id == id }) else { return false }
+        registerUndo()
+        edit.clips.remove(at: index)
+        if selectedClipID == id { selectedClipID = nil }
+        currentTime = min(currentTime, outputDuration)
+        return true
+    }
+
+    func setClipSpeed(_ id: UUID, speed: Double) {
+        guard let index = edit.clips.firstIndex(where: { $0.id == id }), edit.clips[index].speed != speed else { return }
+        registerUndo()
+        edit.clips[index].speed = max(0.25, min(speed, 8))
+        currentTime = min(currentTime, outputDuration)
+    }
+
+    /// Change les bornes d'un passage (temps source), sans empiéter sur ses voisins. Geste continu.
+    func trimClip(_ id: UUID, start: Double? = nil, end: Double? = nil) {
+        guard let index = edit.clips.firstIndex(where: { $0.id == id }) else { return }
+        var clip = edit.clips[index]
+        let lower = index > 0 ? edit.clips[index - 1].end : 0
+        let upper = index < edit.clips.count - 1 ? edit.clips[index + 1].start : duration
+        if let start {
+            clip.start = max(lower, min(start, clip.end - Self.minimumClipLength))
+        }
+        if let end {
+            clip.end = min(upper, max(end, clip.start + Self.minimumClipLength))
+        }
+        edit.clips[index] = clip
+        currentTime = min(currentTime, outputDuration)
+    }
+
+    // MARK: Zooms
+
+    /// Plage libre (sans autre zoom) autour du temps source `time`.
+    private func freeRange(around time: Double, ignoring id: UUID? = nil) -> ClosedRange<Double> {
+        var lower = 0.0
+        var upper = duration
+        for segment in edit.segments where segment.id != id {
+            if segment.end <= time { lower = max(lower, segment.end) }
+            if segment.start >= time { upper = min(upper, segment.start) }
+            if segment.start < time && segment.end > time { return time...time }
+        }
+        return lower...max(lower, upper)
+    }
+
+    /// Ajoute un zoom manuel de deux secondes à l'instant de sortie `time`. Renvoie nil s'il n'y a pas la place.
+    @discardableResult
+    func addZoom(atOutput time: Double) -> ZoomSegment? {
+        let source = timeline.sourceTime(output: time)
+        let free = freeRange(around: source)
+        let end = min(source + 2, free.upperBound)
+        guard end - source >= Self.minimumZoomLength else { return nil }
+        let focus = track.rawPosition(at: source) ?? CGPoint(x: 0.5, y: 0.5)
+        let segment = ZoomSegment(start: source, end: end, scale: edit.zoom.scale,
+                                  followsCursor: hasCursor,
+                                  centerX: min(max(focus.x, 0), 1), centerY: min(max(focus.y, 0), 1))
+        registerUndo()
+        edit.segments.append(segment)
+        edit.segments.sort { $0.start < $1.start }
+        selectedSegmentID = segment.id
+        return segment
+    }
+
+    func removeZoom(_ id: UUID) {
+        guard let index = edit.segments.firstIndex(where: { $0.id == id }) else { return }
+        registerUndo()
+        edit.segments.remove(at: index)
+        if selectedSegmentID == id { selectedSegmentID = nil }
+    }
+
+    /// Déplace ou redimensionne un zoom (temps source), sans chevaucher ses voisins. Geste continu.
+    /// Un zoom modifié à la main n'est plus remplacé quand on recalcule les zooms automatiques.
+    func updateZoom(_ id: UUID, start: Double, end: Double) {
+        guard let index = edit.segments.firstIndex(where: { $0.id == id }) else { return }
+        let current = edit.segments[index]
+        let free = freeRange(around: (current.start + current.end) / 2, ignoring: id)
+        let length = max(Self.minimumZoomLength, end - start)
+        var newStart = max(free.lowerBound, start)
+        var newEnd = newStart + length
+        if newEnd > free.upperBound {
+            newEnd = free.upperBound
+            newStart = max(free.lowerBound, min(newStart, newEnd - Self.minimumZoomLength))
+            if end - start >= length - 0.0001, start != current.start, end != current.end {
+                newStart = max(free.lowerBound, newEnd - length) // déplacement : la longueur est gardée
+            }
+        }
+        guard newEnd - newStart >= Self.minimumZoomLength - 0.0001 else { return }
+        edit.segments[index].start = newStart
+        edit.segments[index].end = newEnd
+        edit.segments[index].isAutomatic = false
+    }
+
+    /// Geste continu.
+    func setZoomScale(_ id: UUID, scale: Double) {
+        guard let index = edit.segments.firstIndex(where: { $0.id == id }) else { return }
+        edit.segments[index].scale = max(1.05, min(scale, 6))
+        edit.segments[index].isAutomatic = false
+    }
+
+    /// Recalcule les zooms automatiques à partir des clics ; les zooms manuels sont conservés.
+    /// Passer `registerUndo: false` pendant un geste continu (réglage glissé), après un seul `registerUndo()`.
+    func regenerateAutoZooms(registerUndo shouldRegister: Bool = true) {
+        guard let provider = autoZoomProvider else { return }
+        if shouldRegister { registerUndo() }
+        let manual = edit.segments.filter { !$0.isAutomatic }
+        let automatic = provider(edit.zoom).filter { candidate in
+            !manual.contains { $0.start < candidate.end && $0.end > candidate.start }
+        }
+        edit.segments = (manual + automatic).sorted { $0.start < $1.start }
+        validateSelection()
+    }
+}
