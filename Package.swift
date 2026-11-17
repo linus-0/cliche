@@ -17,6 +17,11 @@ let package = Package(
                 .linkedFramework("CoreImage"),
                 .linkedFramework("ServiceManagement")
             ]
+        ),
+        .testTarget(
+            name: "ClicheTests",
+            dependencies: ["Cliche"],
+            path: "Tests/ClicheTests"
         )
     ]
 )

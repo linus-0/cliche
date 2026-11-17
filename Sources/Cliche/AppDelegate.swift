@@ -8,18 +8,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var editors: [EditorWindowController] = []
     private weak var launchAtLoginItem: NSMenuItem?
     private var isCapturing = false
+    /// Raccourcis globaux que macOS a refusé d'enregistrer (ex. « ⌃⇧2 »).
+    private var unavailableHotKeys: [String] = []
 
     private enum Keys {
         static let welcomeShown = "app.welcomeShown"
         static let askedScreenPermission = "app.askedScreenPermission"
+        static let askedAccessibilityPermission = "app.askedAccessibilityPermission"
     }
 
     // MARK: - Cycle de vie
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let report = Diagnostic.outputURL {
+            // Mode auto-diagnostic : ni menu, ni raccourcis, on écrit le rapport et on quitte.
+            Task { @MainActor in
+                await Diagnostic.run(to: report)
+                NSApp.terminate(nil)
+            }
+            return
+        }
         NSApp.mainMenu = MainMenu.build()
-        setupStatusItem()
+        TemporaryFiles.purge()
         registerHotKeys()
+        setupStatusItem()
         DispatchQueue.main.async { self.showWelcomeIfNeeded() }
     }
 
@@ -50,9 +62,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let menu = NSMenu()
         menu.delegate = self
+        if !unavailableHotKeys.isEmpty {
+            let plural = unavailableHotKeys.count > 1
+            let warning = NSMenuItem(title: "Raccourci\(plural ? "s" : "") indisponible\(plural ? "s" : "") : "
+                                        + unavailableHotKeys.joined(separator: ", "),
+                                     action: nil, keyEquivalent: "")
+            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+            warning.toolTip = "macOS a refusé ce raccourci, sans doute déjà pris par une autre app. Le menu, lui, fonctionne."
+            menu.addItem(warning)
+            menu.addItem(.separator())
+        }
         menu.addItem(menuItem("Capturer une zone", #selector(captureArea(_:)), key: "1", symbol: "rectangle.dashed"))
         menu.addItem(menuItem("Capturer une fenêtre", #selector(captureWindow(_:)), key: "2", symbol: "macwindow"))
         menu.addItem(menuItem("Capturer l'écran entier", #selector(captureScreen(_:)), key: "3", symbol: "display"))
+        menu.addItem(menuItem("Capturer la page web", #selector(captureWebPage(_:)), key: "4", symbol: "globe"))
         menu.addItem(.separator())
         menu.addItem(menuItem("Ouvrir une image ou une vidéo…", #selector(openImage(_:)), symbol: "photo.on.rectangle"))
         menu.addItem(menuItem("Image du presse-papiers", #selector(pasteFromClipboard(_:)), symbol: "doc.on.clipboard"))
@@ -84,14 +107,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLoginItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
-    // MARK: - Raccourcis globaux (⌃⇧1, ⌃⇧2, ⌃⇧3)
+    // MARK: - Raccourcis globaux (⌃⇧1 à ⌃⇧4)
 
     private func registerHotKeys() {
         let modifiers = controlKey | shiftKey
-        let center = HotKeyCenter.shared
-        center.register(keyCode: kVK_ANSI_1, modifiers: modifiers) { [weak self] in self?.startCapture(.area) }
-        center.register(keyCode: kVK_ANSI_2, modifiers: modifiers) { [weak self] in self?.startCapture(.window) }
-        center.register(keyCode: kVK_ANSI_3, modifiers: modifiers) { [weak self] in self?.startCapture(.screen) }
+        let shortcuts: [(keyCode: Int, label: String, action: () -> Void)] = [
+            (kVK_ANSI_1, "⌃⇧1", { [weak self] in self?.startCapture(.area) }),
+            (kVK_ANSI_2, "⌃⇧2", { [weak self] in self?.startCapture(.window) }),
+            (kVK_ANSI_3, "⌃⇧3", { [weak self] in self?.startCapture(.screen) }),
+            (kVK_ANSI_4, "⌃⇧4", { [weak self] in self?.startWebPageCapture() })
+        ]
+        for shortcut in shortcuts
+        where !HotKeyCenter.shared.register(keyCode: shortcut.keyCode, modifiers: modifiers, handler: shortcut.action) {
+            unavailableHotKeys.append(shortcut.label)
+        }
     }
 
     // MARK: - Capture
@@ -99,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func captureArea(_ sender: Any?) { startCapture(.area) }
     @objc func captureWindow(_ sender: Any?) { startCapture(.window) }
     @objc func captureScreen(_ sender: Any?) { startCapture(.screen) }
+    @objc func captureWebPage(_ sender: Any?) { startWebPageCapture() }
 
     func startCapture(_ mode: CaptureMode) {
         guard !isCapturing else { return }
@@ -112,6 +142,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let loaded { self.openEditor(with: loaded) }
             }
         }
+    }
+
+    /// Capture la page de la fenêtre de navigateur la plus en avant, sans onglets ni barre d'adresse.
+    func startWebPageCapture() {
+        guard !isCapturing else { return }
+        guard ensureScreenRecordingPermission(), ensureAccessibilityPermission() else { return }
+        isCapturing = true
+        WebPageCapture.run { result in
+            self.isCapturing = false
+            switch result {
+            case .success(let loaded): self.openEditor(with: loaded)
+            case .failure(let error): self.showMessage(error.title, detail: error.detail)
+            }
+        }
+    }
+
+    /// L'accessibilité sert uniquement à mesurer où se trouve la page dans la fenêtre du navigateur.
+    private func ensureAccessibilityPermission() -> Bool {
+        if AXIsProcessTrusted() { return true }
+
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: Keys.askedAccessibilityPermission) {
+            // Première fois : macOS affiche sa propre demande et ajoute Cliché à la liste.
+            defaults.set(true, forKey: Keys.askedAccessibilityPermission)
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            return false
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Autorisation « Accessibilité » nécessaire"
+        alert.informativeText = """
+        Pour repérer la page dans la fenêtre du navigateur (sans les onglets ni la barre d'adresse), active Cliché \
+        dans Réglages Système › Confidentialité et sécurité › Accessibilité, puis relance la capture.
+        """
+        alert.addButton(withTitle: "Ouvrir les Réglages")
+        alert.addButton(withTitle: "Annuler")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        return false
     }
 
     private func ensureScreenRecordingPermission() -> Bool {
@@ -307,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ⌃⇧1   Capturer une zone (Espace pour passer en mode fenêtre)
         ⌃⇧2   Capturer une fenêtre
         ⌃⇧3   Capturer l'écran entier
+        ⌃⇧4   Capturer la page web du navigateur, sans onglets ni barre d'adresse
 
         macOS va te demander l'autorisation d'enregistrer l'écran : accepte-la, puis relance Cliché.
         """
@@ -337,6 +410,7 @@ enum MainMenu {
         add(fileMenu, "Capturer une zone", #selector(AppDelegate.captureArea(_:)), "1", [.control, .shift])
         add(fileMenu, "Capturer une fenêtre", #selector(AppDelegate.captureWindow(_:)), "2", [.control, .shift])
         add(fileMenu, "Capturer l'écran entier", #selector(AppDelegate.captureScreen(_:)), "3", [.control, .shift])
+        add(fileMenu, "Capturer la page web", #selector(AppDelegate.captureWebPage(_:)), "4", [.control, .shift])
         fileMenu.addItem(.separator())
         add(fileMenu, "Ouvrir une image ou une vidéo…", #selector(AppDelegate.openImage(_:)), "o")
         add(fileMenu, "Nouvelle depuis le presse-papiers", #selector(AppDelegate.pasteFromClipboard(_:)), "n")

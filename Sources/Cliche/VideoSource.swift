@@ -7,6 +7,7 @@ enum VideoError: LocalizedError {
     case noFrame
     case compositionFailed
     case exportFailed(String)
+    case cancelled
     case unsupportedFormat(String)
 
     var errorDescription: String? {
@@ -15,6 +16,7 @@ enum VideoError: LocalizedError {
         case .noFrame: return "Impossible de lire une image de la vidéo."
         case .compositionFailed: return "Impossible de préparer la vidéo."
         case .exportFailed(let detail): return "L'export a échoué : \(detail)"
+        case .cancelled: return "Export annulé."
         case .unsupportedFormat(let ext):
             return """
             macOS ne sait pas lire les fichiers .\(ext). Cliché peut les convertir automatiquement en MP4 \
@@ -44,7 +46,14 @@ final class VideoSource {
     /// Taille de l'image une fois l'orientation appliquée (vidéos de téléphone en portrait, etc.).
     let orientedSize: CGSize
     let frameRate: Float
+    /// Vrai pour un fichier créé par Cliché (conversion ffmpeg) : il est supprimé
+    /// dès que la vidéo n'est plus utilisée par aucun éditeur, aperçu ou export.
+    var deletesFileWhenDone = false
     private let generator: AVAssetImageGenerator
+
+    deinit {
+        if deletesFileWhenDone { try? FileManager.default.removeItem(at: url) }
+    }
 
     private init(url: URL, asset: AVURLAsset, videoTrack: AVAssetTrack, audioTracks: [AVAssetTrack],
                  duration: Double, naturalSize: CGSize, transform: CGAffineTransform, frameRate: Float) {

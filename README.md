@@ -2,6 +2,7 @@
 
 Une app macOS de captures d'écran « embellies », dans l'esprit de Xnapper.
 
+- **Page web seule** : capture le site affiché dans Chrome (ou Safari, Arc, Brave, Edge, Firefox), sans onglets, barre d'adresse ni favoris.
 - **Fonds** : dégradés, couleur unie, image perso ou transparent.
 - **Cadre** : marge, coins arrondis, ombre, format (16:9, 1:1…).
 - **Annotations** : rectangles, rectangles arrondis, ellipses, flèches, texte, focus, flou, pixellisation, étapes numérotées, crayon et surligneur.
@@ -32,6 +33,12 @@ Au premier lancement, macOS demande l'autorisation d'enregistrer l'écran. Activ
 
 Sans cette autorisation, les captures ne montrent que le fond d'écran.
 
+### Autorisation « Accessibilité » (seulement pour « Capturer la page web »)
+
+La première fois que tu utilises ⌃⇧4, macOS demande l'autorisation **Accessibilité**. Active **Cliché** dans *Réglages Système › Confidentialité et sécurité › Accessibilité*, puis relance la capture. Les autres modes n'en ont pas besoin.
+
+Cliché s'en sert uniquement pour mesurer où se trouve la page dans la fenêtre du navigateur. Il ne lit pas le contenu du site.
+
 ---
 
 ## Raccourcis
@@ -43,6 +50,9 @@ Sans cette autorisation, les captures ne montrent que le fond d'écran.
 | ⌃⇧1 | Capturer une zone (Espace pour basculer en mode fenêtre, Échap pour annuler) |
 | ⌃⇧2 | Capturer une fenêtre (cliquer sur la fenêtre) |
 | ⌃⇧3 | Capturer l'écran entier, celui où se trouve la souris |
+| ⌃⇧4 | Capturer la page web de la fenêtre de navigateur la plus en avant |
+
+**Capturer la page web** ne demande aucun clic : la fenêtre de navigateur la plus en avant est capturée seule, même si une autre fenêtre la recouvre en partie, puis rognée à la partie visible du site. La zone de la page est mesurée dans la fenêtre : elle reste juste avec ou sans barre de favoris, quel que soit le nombre d'onglets. Seule la partie visible à l'écran est prise, pas toute la page à faire défiler. Si des DevTools ancrés occupent plus de la moitié de la fenêtre, ils sont inclus dans la capture.
 
 Le menu de l'icône permet aussi d'**ouvrir une image** existante ou de partir de **l'image du presse-papiers**. Tu peux également glisser une image sur l'icône de l'app.
 
@@ -83,7 +93,8 @@ Les réglages de fond, de cadre, de couleur et d'outil sont mémorisés d'une ca
    - ⇥| fixe le **début** à l'instant affiché, |⇤ fixe la **fin** ;
    - le haut-parleur garde ou coupe le **son**.
 4. **Aperçu** lit la vidéo finale, avec cadre et annotations.
-5. **Copier** exporte la vidéo et la met dans le presse-papiers comme fichier, à coller dans Slack, Mail ou le Finder. **Enregistrer…** propose deux formats : MP4 H.264, compatible partout, ou MP4 HEVC, plus léger.
+5. Pendant un export, le bouton **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
+6. **Copier** exporte la vidéo et la met dans le presse-papiers comme fichier, à coller dans Slack, Mail ou le Finder. **Enregistrer…** propose deux formats : MP4 H.264, compatible partout, ou MP4 HEVC, plus léger.
 
 ### Fichiers MKV, WebM, AVI…
 
@@ -114,8 +125,8 @@ Bon à savoir :
 
 ## Dépannage
 
-**Les captures ne montrent que le fond d'écran, ou l'alerte d'autorisation revient après une recompilation.**
-L'app est signée localement, donc macOS la considère comme nouvelle à chaque compilation. Retire Cliché de la liste « Enregistrement de l'écran » avec le bouton −, ou lance :
+**Les captures ne montrent que le fond d'écran, ou l'alerte d'autorisation revient sans cesse.**
+`build.sh` signe l'app de façon que macOS la reconnaisse d'une compilation à l'autre : l'autorisation est normalement conservée. Si elle reste bloquée, retire Cliché de la liste « Enregistrement de l'écran » avec le bouton −, ou lance :
 
 ```bash
 tccutil reset ScreenCapture fr.cliche.app
@@ -123,11 +134,41 @@ tccutil reset ScreenCapture fr.cliche.app
 
 Relance ensuite Cliché et accepte de nouveau l'autorisation.
 
+**« Capturer la page web » affiche « Page introuvable » ou redemande l'accessibilité.**
+Vérifie que Cliché est coché dans *Confidentialité et sécurité › Accessibilité*. Pour repartir de zéro :
+
+```bash
+tccutil reset Accessibility fr.cliche.app
+```
+
+Si la page reste introuvable, ce journal indique ce que Cliché a trouvé dans la fenêtre (tailles et positions seulement) :
+
+```bash
+/usr/bin/log show --last 5m --predicate 'subsystem == "fr.cliche.app"'
+```
+
+**Une capture s'ouvre vide, ou tu veux vérifier que tout fonctionne.**
+Cliché peut se tester lui-même : il contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur et le mode page web, puis écrit un rapport texte. Des fenêtres d'essai s'ouvrent une seconde chacune ; aucune image n'est conservée.
+
+```bash
+open -n "/Applications/Cliché.app" --args --diagnostic ~/Desktop/cliche-diagnostic.txt
+```
+
 **« swift: command not found »**
 Lance `xcode-select --install`.
 
-**Un raccourci ⌃⇧1/2/3 ne fait rien.**
-Une autre app utilise peut-être déjà ce raccourci. Change-le comme indiqué dans « Personnaliser ».
+**Un raccourci ⌃⇧1/2/3/4 ne fait rien.**
+Une autre app utilise peut-être déjà ce raccourci. Quand macOS le signale, le menu de Cliché affiche « Raccourci indisponible » en première ligne. Change-le comme indiqué dans « Personnaliser ».
+
+---
+
+## Tests
+
+```bash
+./test.sh
+```
+
+Les tests couvrent la logique et le dessin hors écran : détection des bordures, mise en page, recadrage et annulation, chargement des images, affichage de l'éditeur, repérage et rognage de la page web, fichiers temporaires.
 
 ---
 
@@ -139,6 +180,8 @@ Sources/Cliche/
 ├── AppDelegate.swift             Icône de la barre des menus, raccourcis, capture, menus
 ├── HotKeys.swift                 Raccourcis clavier globaux (Carbon)
 ├── Capture.swift                 Appel à screencapture, chargement des images
+├── WebPageCapture.swift          Capture de la page web seule (accessibilité + rognage)
+├── Diagnostic.swift              Auto-diagnostic (option --diagnostic)
 ├── EditorDocument.swift          État d'un éditeur : annotations, style, annuler, export
 ├── Renderer.swift                Dessin de la composition, identique à l'écran et à l'export
 ├── CanvasView.swift              Zone de dessin : souris, clavier, édition du texte
@@ -148,6 +191,9 @@ Sources/Cliche/
 ├── VideoRenderer.swift           Rendu image par image, export MP4, aperçu
 ├── VideoConverter.swift          Conversion MKV/WebM/AVI → MP4 avec ffmpeg
 ├── BorderDetector.swift          Détection des bandes noires / bordures
+├── TemporaryFiles.swift          Nettoyage des fichiers de travail
 ├── Model.swift                   Outils, annotations, dégradés, formats
 └── Geometry.swift                Utilitaires géométriques
+
+Tests/ClicheTests/                Tests (lancés par ./test.sh)
 ```

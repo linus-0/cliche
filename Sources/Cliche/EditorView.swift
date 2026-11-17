@@ -9,6 +9,7 @@ struct EditorView: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     var onPreview: () -> Void = {}
+    var onCancelExport: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,7 +41,7 @@ struct EditorView: View {
         }
         .overlay {
             if let progress = doc.exportProgress {
-                ExportProgressView(progress: progress)
+                ExportProgressView(progress: progress, onCancel: onCancelExport)
             }
         }
     }
@@ -48,6 +49,7 @@ struct EditorView: View {
 
 struct ExportProgressView: View {
     let progress: Double
+    let onCancel: () -> Void
 
     var body: some View {
         ZStack {
@@ -61,6 +63,8 @@ struct ExportProgressView: View {
                     .font(.callout)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                Button("Annuler", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(24)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

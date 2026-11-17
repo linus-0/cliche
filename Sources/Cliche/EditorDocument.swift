@@ -330,9 +330,29 @@ final class EditorDocument: ObservableObject {
     // MARK: - Annuler / Rétablir
 
     func pushUndo() {
-        undoStack.append(annotations)
+        undoStack.append(snapshot())
         if undoStack.count > 150 { undoStack.removeFirst() }
         redoStack.removeAll()
+    }
+
+    /// L'historique est gardé dans le repère de l'image d'origine (avant recadrage) :
+    /// un recadrage fait entre-temps ne décale donc pas les annotations qu'on restaure.
+    private func snapshot() -> [Annotation] {
+        shifted(annotations, dx: CGFloat(cropInsets.left), dy: CGFloat(cropInsets.top))
+    }
+
+    private func restore(_ snapshot: [Annotation]) {
+        annotations = shifted(snapshot, dx: -CGFloat(cropInsets.left), dy: -CGFloat(cropInsets.top))
+        validateSelection()
+    }
+
+    private func shifted(_ list: [Annotation], dx: CGFloat, dy: CGFloat) -> [Annotation] {
+        guard dx != 0 || dy != 0 else { return list }
+        return list.map { annotation in
+            var moved = annotation
+            moved.translate(dx: dx, dy: dy)
+            return moved
+        }
     }
 
     func discardLastUndo() {
@@ -341,16 +361,14 @@ final class EditorDocument: ObservableObject {
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(annotations)
-        annotations = previous
-        validateSelection()
+        redoStack.append(snapshot())
+        restore(previous)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(annotations)
-        annotations = next
-        validateSelection()
+        undoStack.append(snapshot())
+        restore(next)
     }
 
     private func validateSelection() {

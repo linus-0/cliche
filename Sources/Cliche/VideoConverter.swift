@@ -21,8 +21,7 @@ enum VideoConverter {
         guard let ffmpeg = ffmpegPath else {
             throw VideoError.unsupportedFormat(url.pathExtension.lowercased())
         }
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Cliché-conversions", isDirectory: true)
+        let folder = TemporaryFiles.conversions
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let base = url.deletingPathExtension().lastPathComponent
         let output = folder.appendingPathComponent("\(base)-\(UUID().uuidString.prefix(6)).mp4")
@@ -37,6 +36,7 @@ enum VideoConverter {
         if (try? await run(ffmpeg, remux)) != nil,
            let loaded = try? await VideoSource.load(url: output) {
             loaded.0.displayName = url.lastPathComponent
+            loaded.0.deletesFileWhenDone = true
             return loaded
         }
 
@@ -47,10 +47,16 @@ enum VideoConverter {
                       "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
                       "-c:a", "aac", "-b:a", "192k",
                       "-movflags", "+faststart", output.path]
-        try await run(ffmpeg, encode)
-        let loaded = try await VideoSource.load(url: output)
-        loaded.0.displayName = url.lastPathComponent
-        return loaded
+        do {
+            try await run(ffmpeg, encode)
+            let loaded = try await VideoSource.load(url: output)
+            loaded.0.displayName = url.lastPathComponent
+            loaded.0.deletesFileWhenDone = true
+            return loaded
+        } catch {
+            try? FileManager.default.removeItem(at: output)
+            throw error
+        }
     }
 
     private static func run(_ executable: String, _ arguments: [String]) async throws {
@@ -61,12 +67,17 @@ enum VideoConverter {
             let errorPipe = Pipe()
             process.standardError = errorPipe
             process.standardOutput = FileHandle.nullDevice
+            // Les messages de ffmpeg sont lus au fil de l'eau, sur un autre fil. Si on attendait
+            // la fin du processus pour les lire, ffmpeg resterait bloqué dès que le tuyau est plein.
+            let errors = ErrorOutput()
+            let reading = DispatchGroup()
+            reading.enter()
             process.terminationHandler = { finished in
-                let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
+                reading.wait()
                 if finished.terminationStatus == 0 {
                     continuation.resume()
                 } else {
-                    let message = String(data: data, encoding: .utf8)?
+                    let message = String(data: errors.data, encoding: .utf8)?
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     continuation.resume(throwing: VideoError.exportFailed("ffmpeg : \(message.suffix(300))"))
                 }
@@ -75,9 +86,21 @@ enum VideoConverter {
                 try process.run()
             } catch {
                 continuation.resume(throwing: error)
+                return
+            }
+            // Sans cela, la lecture ne verrait jamais la fin du flux.
+            try? errorPipe.fileHandleForWriting.close()
+            DispatchQueue.global(qos: .utility).async {
+                errors.data = errorPipe.fileHandleForReading.readDataToEndOfFile()
+                reading.leave()
             }
         }
     }
+}
+
+/// Sortie d'erreur de ffmpeg : écrite par le fil de lecture, puis lue une fois ce fil terminé.
+private final class ErrorOutput: @unchecked Sendable {
+    var data = Data()
 }
 
 /// Petite fenêtre « Conversion en cours ».

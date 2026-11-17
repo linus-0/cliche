@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,6 +7,7 @@ import UniformTypeIdentifiers
 final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let doc: EditorDocument
     var onClose: ((EditorWindowController) -> Void)?
+    private var exportSession: AVAssetExportSession?
 
     init(document: EditorDocument) {
         self.doc = document
@@ -29,7 +31,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let root = EditorView(doc: document,
                               onCopy: { [weak self] in self?.copyImage() },
                               onSave: { [weak self] in self?.saveAs() },
-                              onPreview: { [weak self] in self?.showPreview() })
+                              onPreview: { [weak self] in self?.showPreview() },
+                              onCancelExport: { [weak self] in self?.cancelExport() })
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -51,6 +54,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     func windowWillClose(_ notification: Notification) {
+        cancelExport() // sinon l'export continuerait sans fenêtre pour l'arrêter
         onClose?(self)
     }
 
@@ -132,7 +136,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             if isVideo {
                 self.exportVideo(to: url, codec: chosen.codec ?? .h264) { error in
                     if let error {
-                        self.showError(error)
+                        self.reportExportFailure(error)
                     } else {
                         self.doc.showToast("Enregistré : \(url.lastPathComponent)")
                     }
@@ -162,23 +166,39 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func exportVideo(to url: URL, codec: VideoCodec, completion: @escaping (Error?) -> Void) {
         guard doc.exportProgress == nil else { return }
         doc.exportProgress = 0
-        VideoRenderer.export(doc, to: url, codec: codec, progress: { [weak self] value in
+        exportSession = VideoRenderer.export(doc, to: url, codec: codec, progress: { [weak self] value in
             self?.doc.exportProgress = value
         }, completion: { [weak self] error in
+            self?.exportSession = nil
             self?.doc.exportProgress = nil
             completion(error)
         })
     }
 
+    func cancelExport() {
+        exportSession?.cancelExport()
+    }
+
+    private func reportExportFailure(_ error: Error) {
+        if case VideoError.cancelled = error {
+            doc.showToast("Export annulé")
+        } else {
+            showError(error)
+        }
+    }
+
     /// Copie la vidéo finale comme fichier : elle se colle telle quelle dans Slack, Mail, le Finder…
     private func copyVideo() {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Cliché", isDirectory: true)
+        let folder = TemporaryFiles.clipboard
+        // Une seule vidéo tient dans le presse-papiers : les précédentes ne servent plus.
+        // (On épargne les fichiers récents : un autre éditeur est peut-être en train d'exporter.)
+        TemporaryFiles.removeFiles(in: folder, olderThan: 60)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("\(Self.defaultFileName()).mp4")
         exportVideo(to: url, codec: .h264) { [weak self] error in
             guard let self else { return }
             if let error {
-                self.showError(error)
+                self.reportExportFailure(error)
                 return
             }
             let pasteboard = NSPasteboard.general

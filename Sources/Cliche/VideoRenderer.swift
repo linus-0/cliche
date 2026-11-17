@@ -174,11 +174,13 @@ enum VideoRenderer {
     }
 
     /// Exporte en MP4. `progress` et `completion` sont appelés sur le fil principal.
+    /// - Returns: la session en cours ; `cancelExport()` l'interrompt (`completion` reçoit alors `VideoError.cancelled`).
+    @discardableResult
     static func export(_ doc: EditorDocument,
                        to url: URL,
                        codec: VideoCodec,
                        progress: @escaping (Double) -> Void,
-                       completion: @escaping (Error?) -> Void) {
+                       completion: @escaping (Error?) -> Void) -> AVAssetExportSession? {
         do {
             let (composition, videoComposition) = try makeComposition(doc, maxSize: exportMaxSize)
             guard let session = AVAssetExportSession(asset: composition, presetName: codec.preset) else {
@@ -201,14 +203,18 @@ enum VideoRenderer {
                         progress(1)
                         completion(nil)
                     case .cancelled:
-                        completion(VideoError.exportFailed("annulé"))
+                        try? FileManager.default.removeItem(at: url) // fichier incomplet
+                        completion(VideoError.cancelled)
                     default:
+                        try? FileManager.default.removeItem(at: url)
                         completion(session.error ?? VideoError.exportFailed("erreur inconnue"))
                     }
                 }
             }
+            return session
         } catch {
             completion(error)
+            return nil
         }
     }
 }

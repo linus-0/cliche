@@ -8,23 +8,38 @@ enum Renderer {
     // MARK: - Composition
 
     static func draw(_ doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext, hiding hiddenID: UUID? = nil) {
-        let s = doc.pixelScale
+        drawBase(doc, layout: layout, in: ctx)
+        drawContent(doc, layout: layout, in: ctx, hiding: hiddenID)
+    }
+
+    /// Partie fixe : le fond, puis la capture dans son cadre arrondi avec son ombre.
+    /// Elle ne dépend d'aucune annotation : l'éditeur la garde en cache pendant qu'on dessine.
+    static func drawBase(_ doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext) {
         drawBackground(doc, in: ctx, rect: CGRect(origin: .zero, size: layout.size))
 
-        let imageRect = layout.imageRect
-        let clipPath = roundedRectPath(imageRect, radius: CGFloat(doc.cornerRadius) * s)
-
-        // Capture + zones floutées + focus, dans un calque unique pour que l'ombre suive la forme.
+        // Dans un calque, pour que l'ombre suive la forme de la capture (coins arrondis, transparence).
         ctx.saveGState()
         applyFrameShadow(doc, in: ctx)
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.addPath(clipPath)
+        ctx.addPath(roundedRectPath(layout.imageRect, radius: CGFloat(doc.cornerRadius) * doc.pixelScale))
         ctx.clip()
-        drawImage(doc.image, in: imageRect, ctx: ctx)
+        drawImage(doc.image, in: layout.imageRect, ctx: ctx)
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    /// Partie qui change pendant l'édition : zones floutées, focus et annotations.
+    static func drawContent(_ doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext, hiding hiddenID: UUID? = nil) {
+        let s = doc.pixelScale
+        let imageRect = layout.imageRect
+
+        // Zones appliquées à la capture : elles ne débordent pas du cadre arrondi.
+        ctx.saveGState()
+        ctx.addPath(roundedRectPath(imageRect, radius: CGFloat(doc.cornerRadius) * s))
+        ctx.clip()
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
         drawRegions(doc, in: ctx, s: s)
         drawFocus(doc, in: ctx, s: s)
-        ctx.endTransparencyLayer()
         ctx.restoreGState()
 
         // Annotations au-dessus (elles peuvent déborder sur le fond).

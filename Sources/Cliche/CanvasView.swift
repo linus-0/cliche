@@ -20,6 +20,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     private var drag: Drag = .none
 
+    /// Partie fixe de la composition (fond, capture, ombre), rendue une fois à la résolution de l'écran.
+    /// La redessiner à chaque mouvement de souris coûtait ~130 ms sur une grande capture Retina,
+    /// contre ~20 ms en la gardant en cache : le dessin d'annotations reste fluide.
+    private struct BaseCache {
+        let bitmap: CGImage
+        let pixelWidth: Int
+        let pixelHeight: Int
+        let displayScale: CGFloat
+        let layout: CanvasLayout
+        let image: CGImage
+        let background: Background
+        let backgroundImage: CGImage?
+        let cornerRadius: Double
+        let shadow: Double
+    }
+    private var baseCache: BaseCache?
+
     // Édition de texte en place
     private var textField: NSTextField?
     private var editingID: UUID?
@@ -135,13 +152,63 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
         ctx.saveGState()
         ctx.clip(to: canvasRect)
+        let backing = window?.backingScaleFactor ?? 2
+        let base = baseBitmap(canvasSize: canvasRect.size, backing: backing)
+        if let base {
+            // Un pixel du cache = un pixel de l'écran : aucune remise à l'échelle.
+            let size = CGSize(width: CGFloat(base.width) / backing, height: CGFloat(base.height) / backing)
+            Renderer.drawImage(base, in: CGRect(origin: canvasRect.origin, size: size), ctx: ctx)
+        }
         ctx.translateBy(x: canvasOrigin.x, y: canvasOrigin.y)
         ctx.scaleBy(x: displayScale, y: displayScale)
         ctx.interpolationQuality = .high
-        Renderer.draw(doc, layout: currentLayout, in: ctx, hiding: editingID)
+        if base == nil {
+            Renderer.drawBase(doc, layout: currentLayout, in: ctx)
+        }
+        Renderer.drawContent(doc, layout: currentLayout, in: ctx, hiding: editingID)
         ctx.restoreGState()
 
         drawSelection(ctx)
+    }
+
+    /// Renvoie la partie fixe depuis le cache, ou la redessine si quelque chose a changé
+    /// (taille de la vue, image, recadrage, fond, marge, coins, ombre).
+    private func baseBitmap(canvasSize: CGSize, backing: CGFloat) -> CGImage? {
+        let pixelWidth = Int((canvasSize.width * backing).rounded(.up))
+        let pixelHeight = Int((canvasSize.height * backing).rounded(.up))
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+
+        if let cache = baseCache,
+           cache.pixelWidth == pixelWidth, cache.pixelHeight == pixelHeight, cache.displayScale == displayScale,
+           cache.layout.size == currentLayout.size, cache.layout.imageRect == currentLayout.imageRect,
+           cache.image === doc.image, cache.backgroundImage === doc.backgroundImage,
+           cache.background == doc.background,
+           cache.cornerRadius == doc.cornerRadius, cache.shadow == doc.shadow {
+            return cache.bitmap
+        }
+
+        guard let space = CGColorSpace(name: CGColorSpace.displayP3),
+              let ctx = CGContext(data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            baseCache = nil
+            return nil
+        }
+        // Même repère que la vue : origine en haut à gauche, y vers le bas.
+        ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.scaleBy(x: displayScale * backing, y: displayScale * backing)
+        ctx.interpolationQuality = .high
+        Renderer.drawBase(doc, layout: currentLayout, in: ctx)
+        guard let bitmap = ctx.makeImage() else {
+            baseCache = nil
+            return nil
+        }
+        baseCache = BaseCache(bitmap: bitmap, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
+                              displayScale: displayScale, layout: currentLayout, image: doc.image, background: doc.background,
+                              backgroundImage: doc.backgroundImage,
+                              cornerRadius: doc.cornerRadius, shadow: doc.shadow)
+        return bitmap
     }
 
     private func drawChecker(_ ctx: CGContext, in rect: CGRect) {
