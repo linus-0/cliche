@@ -464,17 +464,26 @@ final class RecordingEditorState: ObservableObject {
         guard let index = edit.segments.firstIndex(where: { $0.id == id }) else { return }
         let current = edit.segments[index]
         let free = freeRange(around: (current.start + current.end) / 2, ignoring: id)
-        let length = max(Self.minimumZoomLength, end - start)
-        var newStart = max(free.lowerBound, start)
-        var newEnd = newStart + length
-        if newEnd > free.upperBound {
-            newEnd = free.upperBound
-            newStart = max(free.lowerBound, min(newStart, newEnd - Self.minimumZoomLength))
-            if end - start >= length - 0.0001, start != current.start, end != current.end {
-                newStart = max(free.lowerBound, newEnd - length) // déplacement : la longueur est gardée
-            }
+        let minimum = Self.minimumZoomLength
+        guard free.upperBound - free.lowerBound >= minimum else { return }
+        let length = current.end - current.start
+        var newStart = current.start
+        var newEnd = current.end
+        if abs((end - start) - length) < 0.0001 {
+            // Déplacement : la longueur est gardée, le bloc bute contre ses voisins.
+            newStart = max(free.lowerBound, min(start, free.upperBound - length))
+            newEnd = min(free.upperBound, newStart + length)
+        } else if abs(end - current.end) < 0.0001 {
+            // Bord gauche tiré : la fin ne bouge pas.
+            newStart = max(free.lowerBound, min(start, current.end - minimum))
+        } else if abs(start - current.start) < 0.0001 {
+            // Bord droit tiré : le début ne bouge pas.
+            newEnd = min(free.upperBound, max(end, current.start + minimum))
+        } else {
+            newStart = max(free.lowerBound, min(start, free.upperBound - minimum))
+            newEnd = min(free.upperBound, max(end, newStart + minimum))
         }
-        guard newEnd - newStart >= Self.minimumZoomLength - 0.0001 else { return }
+        guard newEnd - newStart >= minimum - 0.0001 else { return }
         edit.segments[index].start = newStart
         edit.segments[index].end = newEnd
         edit.segments[index].isAutomatic = false

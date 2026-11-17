@@ -10,34 +10,23 @@ struct EditorView: View {
     let onSave: () -> Void
     var onPreview: () -> Void = {}
     var onCancelExport: () -> Void = {}
+    /// Lecture d'un enregistrement d'écran (nil pour une image ou une vidéo importée).
+    var player: RecordingPlayerController?
+
+    /// Hauteur de la ligne de temps d'un enregistrement.
+    static let recordingTimelineHeight: CGFloat = 158
 
     var body: some View {
-        VStack(spacing: 0) {
-            TopBar(doc: doc, onCopy: onCopy, onSave: onSave)
-                .zIndex(1)
-            Divider()
-            HStack(spacing: 0) {
-                ToolStrip(doc: doc)
-                    .zIndex(1)
-                Divider()
-                VStack(spacing: 0) {
-                    CanvasRepresentable(doc: doc)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                    if doc.video != nil {
-                        Divider()
-                        TimelineBar(doc: doc, onPreview: onPreview)
-                            .zIndex(1)
-                    }
-                }
-                Divider()
-                InspectorView(doc: doc)
-                    .frame(width: 268)
+        Group {
+            if let state = doc.recording, let player {
+                recordingBody(state: state, player: player)
+            } else {
+                classicBody
             }
         }
         .overlay(alignment: .bottom) {
             ToastView(text: doc.toast)
-                .padding(.bottom, doc.video == nil ? 0 : 60)
+                .padding(.bottom, doc.recording != nil ? Self.recordingTimelineHeight : (doc.video == nil ? 0 : 60))
         }
         .overlay {
             if let progress = doc.exportProgress {
@@ -70,6 +59,96 @@ struct ExportProgressView: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
         }
+    }
+}
+
+extension EditorView {
+    /// Image ou vidéo importée : outils de dessin, zone de dessin, barre de lecture.
+    private var classicBody: some View {
+        VStack(spacing: 0) {
+            TopBar(doc: doc, onCopy: onCopy, onSave: onSave)
+                .zIndex(1)
+            Divider()
+            HStack(spacing: 0) {
+                ToolStrip(doc: doc)
+                    .zIndex(1)
+                Divider()
+                VStack(spacing: 0) {
+                    CanvasRepresentable(doc: doc)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    if doc.video != nil {
+                        Divider()
+                        TimelineBar(doc: doc, onPreview: onPreview)
+                            .zIndex(1)
+                    }
+                }
+                Divider()
+                InspectorView(doc: doc)
+                    .frame(width: 268)
+            }
+        }
+    }
+
+    /// Enregistrement d'écran : lecture du résultat, ligne de temps, réglages des zooms et du curseur.
+    private func recordingBody(state: RecordingEditorState, player: RecordingPlayerController) -> some View {
+        VStack(spacing: 0) {
+            RecordingTopBar(doc: doc, state: state, onCopy: onCopy, onSave: onSave)
+                .zIndex(1)
+            Divider()
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    RecordingPlayerRepresentable(controller: player)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    Divider()
+                    RecordingTimelineView(state: state)
+                        .frame(height: Self.recordingTimelineHeight)
+                        .zIndex(1)
+                }
+                Divider()
+                InspectorView(doc: doc)
+                    .frame(width: 268)
+            }
+        }
+    }
+}
+
+/// Barre du haut d'un enregistrement : durée du montage et export.
+struct RecordingTopBar: View {
+    @ObservedObject var doc: EditorDocument
+    @ObservedObject var state: RecordingEditorState
+    let onCopy: () -> Void
+    let onSave: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Label("Enregistrement d'écran", systemImage: "record.circle")
+                .font(.callout.weight(.medium))
+            Text("Durée : \(formatTime(state.outputDuration))")
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Button(action: onSave) { Label("Enregistrer…", systemImage: "square.and.arrow.down") }
+                .help("Enregistrer en MP4 ou en GIF (⌘S)")
+                .disabled(doc.exportProgress != nil)
+            Button(action: onCopy) { Label("Copier", systemImage: "doc.on.doc") }
+                .buttonStyle(.borderedProminent)
+                .help("Exporter et copier la vidéo (⌘C)")
+                .disabled(doc.exportProgress != nil)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+    }
+}
+
+/// Durée du montage, tenue à jour dans le pied de l'inspecteur.
+struct RecordingDurationLabel: View {
+    @ObservedObject var state: RecordingEditorState
+
+    var body: some View {
+        Text("Durée : \(formatTime(state.outputDuration))")
     }
 }
 
@@ -345,6 +424,10 @@ struct InspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                if let state = doc.recording {
+                    ZoomInspectorSection(state: state)
+                    CursorInspectorSection(state: state)
+                }
                 backgroundSection
                 frameSection
                 cropSection
@@ -450,12 +533,14 @@ struct InspectorView: View {
             Toggle("Fermer la fenêtre après la copie", isOn: $doc.closeAfterCopy)
                 .toggleStyle(.checkbox)
                 .font(.callout)
-            Button(role: .destructive) {
-                doc.clearAll()
-            } label: {
-                Label("Effacer les annotations", systemImage: "trash")
+            if doc.recording == nil {
+                Button(role: .destructive) {
+                    doc.clearAll()
+                } label: {
+                    Label("Effacer les annotations", systemImage: "trash")
+                }
+                .disabled(doc.annotations.isEmpty)
             }
-            .disabled(doc.annotations.isEmpty)
         }
     }
 
@@ -471,7 +556,11 @@ struct InspectorView: View {
                 let shortSide = min(layout.size.width, layout.size.height)
                 let k = min(1, 3840 / longSide, 2160 / shortSide)
                 Text("Vidéo exportée : \(Int(layout.size.width * k / 2) * 2) × \(Int(layout.size.height * k / 2) * 2) px")
-                Text("Durée : \(formatTime(doc.trimEnd - doc.trimStart))")
+                if let state = doc.recording {
+                    RecordingDurationLabel(state: state)
+                } else {
+                    Text("Durée : \(formatTime(doc.trimEnd - doc.trimStart))")
+                }
                 if doc.background == .transparent {
                     Text("En vidéo, le fond transparent devient noir.")
                         .foregroundStyle(.orange)

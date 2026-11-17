@@ -7,7 +7,11 @@ import UniformTypeIdentifiers
 final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let doc: EditorDocument
     var onClose: ((EditorWindowController) -> Void)?
-    private var exportSession: AVAssetExportSession?
+    /// Annule l'export en cours (MP4 ou GIF).
+    private var cancelCurrentExport: (() -> Void)?
+    /// Lecture dans l'éditeur, pour un enregistrement d'écran.
+    private var player: RecordingPlayerController?
+    private var keyMonitor: Any?
 
     init(document: EditorDocument) {
         self.doc = document
@@ -18,7 +22,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         super.init(window: window)
 
         window.title = "Cliché"
-        if let video = document.video {
+        if let info = document.recordingInfo, let video = document.video {
+            window.title = "Cliché — \(document.recordingFolder?.lastPathComponent ?? "Enregistrement")"
+            window.subtitle = "\(info.pixelWidth) × \(info.pixelHeight) px · \(formatTime(video.duration))"
+        } else if let video = document.video {
             window.title = "Cliché — \(video.displayName)"
             window.subtitle = "Vidéo · \(document.sourceImage.width) × \(document.sourceImage.height) px · \(formatTime(video.duration))"
         } else {
@@ -28,11 +35,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         window.delegate = self
         window.contentMinSize = NSSize(width: 980, height: 620)
 
+        if let state = document.recording {
+            player = RecordingPlayerController(doc: document, state: state)
+            installKeyMonitor(state: state)
+        }
         let root = EditorView(doc: document,
                               onCopy: { [weak self] in self?.copyImage() },
                               onSave: { [weak self] in self?.saveAs() },
                               onPreview: { [weak self] in self?.showPreview() },
-                              onCancelExport: { [weak self] in self?.cancelExport() })
+                              onCancelExport: { [weak self] in self?.cancelExport() },
+                              player: player)
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -48,14 +60,47 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let layout = doc.layout()
         let width = layout.size.width / doc.pixelScale + 54 + 268 + 64
-        let height = layout.size.height / doc.pixelScale + 48 + 64 + (doc.video == nil ? 0 : 60)
+        let bar: CGFloat = doc.recording != nil ? EditorView.recordingTimelineHeight : (doc.video == nil ? 0 : 60)
+        let height = layout.size.height / doc.pixelScale + 48 + 64 + bar
         return NSSize(width: min(max(width, 980), screen.width * 0.92),
                       height: min(max(height, 620), screen.height * 0.92))
     }
 
     func windowWillClose(_ notification: Notification) {
         cancelExport() // sinon l'export continuerait sans fenêtre pour l'arrêter
+        player?.stop()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        doc.saveRecordingEdit()
         onClose?(self)
+    }
+
+    /// Raccourcis de l'éditeur d'enregistrement : Espace (lecture), Suppr, flèches (image par image).
+    private func installKeyMonitor(state: RecordingEditorState) {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak state] event in
+            guard let self, let state, let window = self.window, event.window === window,
+                  window.attachedSheet == nil, self.doc.exportProgress == nil,
+                  !(window.firstResponder is NSText),
+                  event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+            let step = event.modifierFlags.contains(.shift) ? 1.0 : 1.0 / 30
+            switch event.keyCode {
+            case 49: // espace
+                state.togglePlay()
+            case 51, 117: // retour arrière, suppr
+                if let id = state.selectedSegmentID {
+                    state.removeZoom(id)
+                } else if let id = state.selectedClipID, !state.removeClip(id) {
+                    NSSound.beep()
+                }
+            case 123: // flèche gauche
+                state.seek(toOutput: state.currentTime - step)
+            case 124: // flèche droite
+                state.seek(toOutput: state.currentTime + step)
+            default:
+                return event
+            }
+            return nil
+        }
     }
 
     // MARK: - Actions (menu Édition / Fichier)
@@ -69,17 +114,17 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     @objc func clicheUndo(_ sender: Any?) {
-        doc.undo()
+        if let recording = doc.recording { recording.undo() } else { doc.undo() }
     }
 
     @objc func clicheRedo(_ sender: Any?) {
-        doc.redo()
+        if let recording = doc.recording { recording.redo() } else { doc.redo() }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(clicheUndo(_:)): return doc.canUndo
-        case #selector(clicheRedo(_:)): return doc.canRedo
+        case #selector(clicheUndo(_:)): return doc.recording?.canUndo ?? doc.canUndo
+        case #selector(clicheRedo(_:)): return doc.recording?.canRedo ?? doc.canRedo
         default: return true
         }
     }
@@ -133,7 +178,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         panel.beginSheetModal(for: window) { [weak self] response in
             let chosen = accessory.choice // garde l'accessoire en vie jusqu'ici
             guard response == .OK, let url = panel.url, let self else { return }
-            if isVideo {
+            if isVideo, chosen.type == .gif {
+                self.exportGIF(to: url)
+            } else if isVideo {
                 self.exportVideo(to: url, codec: chosen.codec ?? .h264) { error in
                     if let error {
                         self.reportExportFailure(error)
@@ -165,18 +212,39 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
     private func exportVideo(to url: URL, codec: VideoCodec, completion: @escaping (Error?) -> Void) {
         guard doc.exportProgress == nil else { return }
+        player?.stop()
         doc.exportProgress = 0
-        exportSession = VideoRenderer.export(doc, to: url, codec: codec, progress: { [weak self] value in
+        let session = VideoRenderer.export(doc, to: url, codec: codec, progress: { [weak self] value in
             self?.doc.exportProgress = value
         }, completion: { [weak self] error in
-            self?.exportSession = nil
+            self?.cancelCurrentExport = nil
             self?.doc.exportProgress = nil
             completion(error)
         })
+        cancelCurrentExport = session.map { session in { session.cancelExport() } }
+    }
+
+    private func exportGIF(to url: URL) {
+        guard doc.exportProgress == nil else { return }
+        player?.stop()
+        doc.exportProgress = 0
+        let exporter = GIFExporter.export(doc, to: url, progress: { [weak self] value in
+            self?.doc.exportProgress = value
+        }, completion: { [weak self] error in
+            guard let self else { return }
+            self.cancelCurrentExport = nil
+            self.doc.exportProgress = nil
+            if let error {
+                self.reportExportFailure(error)
+            } else {
+                self.doc.showToast("Enregistré : \(url.lastPathComponent)")
+            }
+        })
+        cancelCurrentExport = exporter.map { exporter in { exporter.cancel() } }
     }
 
     func cancelExport() {
-        exportSession?.cancelExport()
+        cancelCurrentExport?()
     }
 
     private func reportExportFailure(_ error: Error) {
@@ -248,7 +316,8 @@ struct ExportChoice {
 
     static let video = [
         ExportChoice(title: "MP4 (H.264) — compatible partout", type: .mpeg4Movie, fileExtension: "mp4", codec: .h264),
-        ExportChoice(title: "MP4 (HEVC) — fichier plus léger", type: .mpeg4Movie, fileExtension: "mp4", codec: .hevc)
+        ExportChoice(title: "MP4 (HEVC) — fichier plus léger", type: .mpeg4Movie, fileExtension: "mp4", codec: .hevc),
+        ExportChoice(title: "GIF animé — pour les séquences courtes", type: .gif, fileExtension: "gif", codec: nil)
     ]
 }
 

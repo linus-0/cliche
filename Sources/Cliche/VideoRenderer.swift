@@ -22,6 +22,8 @@ struct VideoRenderPlan {
     let pixelSize: CGFloat
     let orientation: CGImagePropertyOrientation?
     let orientedSize: CGSize
+    /// Zooms et curseur d'un enregistrement d'écran (nil pour une vidéo importée).
+    let motion: RecordingMotion?
 
     /// - Parameter maxSize: (grand côté, petit côté) maximum de la vidéo exportée.
     static func make(_ doc: EditorDocument, maxSize: (CGFloat, CGFloat)) -> VideoRenderPlan? {
@@ -66,6 +68,11 @@ struct VideoRenderPlan {
                             height: r.height * sy)
         let crop = doc.cropRect
         let frameScale = rectCI.width / max(crop.width, 1)
+        var motion: RecordingMotion?
+        if let state = doc.recording, let info = doc.recordingInfo {
+            motion = RecordingMotion.make(edit: state.edit, track: state.track, duration: state.duration, info: info,
+                                          crop: crop, sourceSize: video.orientedSize, shapes: doc.cursorImages)
+        }
 
         return VideoRenderPlan(renderSize: CGSize(width: outW, height: outH),
                                crop: crop,
@@ -78,11 +85,13 @@ struct VideoRenderPlan {
                                blurRadius: 16 * doc.pixelScale * frameScale,
                                pixelSize: max(2, 12 * doc.pixelScale * frameScale),
                                orientation: video.orientation,
-                               orientedSize: video.orientedSize)
+                               orientedSize: video.orientedSize,
+                               motion: motion)
     }
 
     /// Compose une image de la vidéo.
-    func compose(_ source: CIImage) -> CIImage {
+    /// - Parameter outputTime: instant dans la vidéo montée (sert aux zooms et au curseur d'un enregistrement).
+    func compose(_ source: CIImage, at outputTime: Double = 0) -> CIImage {
         var src = source
         // Selon la version de macOS, l'image arrive déjà tournée ou non : on vérifie à la taille.
         if let orientation,
@@ -91,13 +100,30 @@ struct VideoRenderPlan {
         }
         src = src.transformed(by: CGAffineTransform(translationX: -src.extent.minX, y: -src.extent.minY))
 
+        // Zone de la vidéo affichée à cet instant : tout le recadrage, ou une partie pendant un zoom.
+        var region = crop
+        var sourceTime = 0.0
+        var viewport = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if let motion {
+            sourceTime = motion.timeline.sourceTime(output: outputTime)
+            viewport = motion.camera.state(at: sourceTime).viewport
+            region = CGRect(x: crop.minX + viewport.minX * crop.width,
+                            y: crop.minY + viewport.minY * crop.height,
+                            width: max(viewport.width * crop.width, 1),
+                            height: max(viewport.height * crop.height, 1))
+        }
+
         let srcH = src.extent.height
-        let cropCI = CGRect(x: crop.minX, y: srcH - crop.maxY, width: crop.width, height: crop.height)
+        let cropCI = CGRect(x: region.minX, y: srcH - region.maxY, width: region.width, height: region.height)
         var frame = src.cropped(to: cropCI)
             .transformed(by: CGAffineTransform(translationX: -cropCI.minX, y: -cropCI.minY))
         frame = frame
-            .transformed(by: CGAffineTransform(scaleX: imageRectCI.width / crop.width, y: imageRectCI.height / crop.height))
+            .transformed(by: CGAffineTransform(scaleX: imageRectCI.width / region.width, y: imageRectCI.height / region.height))
             .transformed(by: CGAffineTransform(translationX: imageRectCI.minX, y: imageRectCI.minY))
+        if let motion {
+            frame = motion.decorate(frame, at: sourceTime, viewport: viewport, rect: imageRectCI,
+                                    pointSize: motion.pointScale * imageRectCI.width / region.width)
+        }
 
         if let blurMask {
             let blurred = frame.clampedToExtent().applyingGaussianBlur(sigma: blurRadius).cropped(to: imageRectCI)
@@ -144,30 +170,53 @@ enum VideoRenderer {
         guard let video = doc.video, let plan = VideoRenderPlan.make(doc, maxSize: maxSize) else {
             throw VideoError.compositionFailed
         }
-        let start = max(0, min(doc.trimStart, video.duration))
-        let end = max(start + 0.05, min(doc.trimEnd, video.duration))
-        let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
-                                end: CMTime(seconds: end, preferredTimescale: 600))
+        // Passages gardés : un seul (début → fin) pour une vidéo importée, ceux du montage pour un enregistrement.
+        var clips: [Clip]
+        if let state = doc.recording {
+            clips = state.edit.clips
+        } else {
+            let start = max(0, min(doc.trimStart, video.duration))
+            clips = [Clip(start: start, end: max(start + 0.05, min(doc.trimEnd, video.duration)))]
+        }
+        clips = clips.filter { $0.end - $0.start > 0.01 }
+        guard !clips.isEmpty else { throw VideoError.compositionFailed }
 
         let composition = AVMutableComposition()
         guard let videoTrack = composition.addMutableTrack(withMediaType: .video,
                                                            preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw VideoError.compositionFailed
         }
-        try videoTrack.insertTimeRange(range, of: video.videoTrack, at: .zero)
         videoTrack.preferredTransform = video.transform
-        if !doc.muted {
-            for audio in video.audioTracks {
-                let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                try track?.insertTimeRange(range, of: audio, at: .zero)
+        let audioTracks: [(AVAssetTrack, AVMutableCompositionTrack)] = doc.muted ? [] : video.audioTracks.compactMap { source in
+            composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                .map { (source, $0) }
+        }
+
+        var cursor = CMTime.zero
+        for clip in clips {
+            let range = CMTimeRange(start: CMTime(seconds: clip.start, preferredTimescale: 600),
+                                    end: CMTime(seconds: min(clip.end, video.duration), preferredTimescale: 600))
+            try videoTrack.insertTimeRange(range, of: video.videoTrack, at: cursor)
+            for (source, track) in audioTracks {
+                try track.insertTimeRange(range, of: source, at: cursor)
             }
+            var length = range.duration
+            if abs(clip.speed - 1) > 0.001 {
+                // Accéléré ou ralenti : le passage est étiré sur sa nouvelle durée.
+                let scaled = CMTime(seconds: range.duration.seconds / clip.speed, preferredTimescale: 600)
+                composition.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: scaled)
+                length = scaled
+            }
+            cursor = cursor + length
         }
 
         let videoComposition = AVMutableVideoComposition(asset: composition) { request in
-            request.finish(with: plan.compose(request.sourceImage), context: nil)
+            request.finish(with: plan.compose(request.sourceImage, at: request.compositionTime.seconds), context: nil)
         }
         videoComposition.renderSize = plan.renderSize
-        if video.frameRate > 0 {
+        if let info = doc.recordingInfo {
+            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, info.fps)))
+        } else if video.frameRate > 0 {
             videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, video.frameRate.rounded())))
         }
         return (composition, videoComposition)

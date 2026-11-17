@@ -11,6 +11,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Raccourcis globaux que macOS a refusé d'enregistrer (ex. « ⌃⇧2 »).
     private var unavailableHotKeys: [String] = []
 
+    // Enregistrement d'écran
+    private var recorder: ScreenRecorder?
+    /// Vrai entre le choix du mode et le vrai début de l'enregistrement (compte à rebours compris).
+    private var isPreparingRecording = false
+    private var recordingOverlay: RecordingFrameOverlay?
+    private var statusMenu: NSMenu?
+    private weak var recentRecordingsItem: NSMenuItem?
+    static let recordingCountdown = 3
+
     private enum Keys {
         static let welcomeShown = "app.welcomeShown"
         static let askedScreenPermission = "app.askedScreenPermission"
@@ -77,6 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("Capturer l'écran entier", #selector(captureScreen(_:)), key: "3", symbol: "display"))
         menu.addItem(menuItem("Capturer la page web", #selector(captureWebPage(_:)), key: "4", symbol: "globe"))
         menu.addItem(.separator())
+        menu.addItem(menuItem("Enregistrer une vidéo de l'écran…", #selector(recordScreen(_:)), key: "5", symbol: "record.circle"))
+        let recent = NSMenuItem(title: "Enregistrements récents", action: nil, keyEquivalent: "")
+        recent.image = NSImage(systemSymbolName: "film.stack", accessibilityDescription: nil)
+        recent.submenu = NSMenu()
+        menu.addItem(recent)
+        recentRecordingsItem = recent
+        menu.addItem(.separator())
         menu.addItem(menuItem("Ouvrir une image ou une vidéo…", #selector(openImage(_:)), symbol: "photo.on.rectangle"))
         menu.addItem(menuItem("Image du presse-papiers", #selector(pasteFromClipboard(_:)), symbol: "doc.on.clipboard"))
         menu.addItem(.separator())
@@ -88,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("À propos de Cliché", #selector(showAbout(_:))))
         menu.addItem(menuItem("Quitter Cliché", #selector(quit(_:)), key: "q", modifiers: [.command]))
         item.menu = menu
+        statusMenu = menu
         statusItem = item
     }
 
@@ -105,9 +122,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         launchAtLoginItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        rebuildRecentRecordingsMenu()
     }
 
-    // MARK: - Raccourcis globaux (⌃⇧1 à ⌃⇧4)
+    private func rebuildRecentRecordingsMenu() {
+        guard let submenu = recentRecordingsItem?.submenu else { return }
+        submenu.removeAllItems()
+        let folders = RecordingStore.recent()
+        for folder in folders {
+            let item = NSMenuItem(title: folder.lastPathComponent, action: #selector(openRecentRecording(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = folder
+            submenu.addItem(item)
+        }
+        if folders.isEmpty {
+            submenu.addItem(NSMenuItem(title: "Aucun enregistrement", action: nil, keyEquivalent: ""))
+        }
+        submenu.addItem(.separator())
+        let reveal = NSMenuItem(title: "Ouvrir le dossier des enregistrements", action: #selector(revealRecordings(_:)), keyEquivalent: "")
+        reveal.target = self
+        submenu.addItem(reveal)
+    }
+
+    // MARK: - Raccourcis globaux (⌃⇧1 à ⌃⇧5)
 
     private func registerHotKeys() {
         let modifiers = controlKey | shiftKey
@@ -115,7 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (kVK_ANSI_1, "⌃⇧1", { [weak self] in self?.startCapture(.area) }),
             (kVK_ANSI_2, "⌃⇧2", { [weak self] in self?.startCapture(.window) }),
             (kVK_ANSI_3, "⌃⇧3", { [weak self] in self?.startCapture(.screen) }),
-            (kVK_ANSI_4, "⌃⇧4", { [weak self] in self?.startWebPageCapture() })
+            (kVK_ANSI_4, "⌃⇧4", { [weak self] in self?.startWebPageCapture() }),
+            (kVK_ANSI_5, "⌃⇧5", { [weak self] in self?.toggleRecording() })
         ]
         for shortcut in shortcuts
         where !HotKeyCenter.shared.register(keyCode: shortcut.keyCode, modifiers: modifiers, handler: shortcut.action) {
@@ -218,6 +256,174 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: - Enregistrement vidéo de l'écran
+
+    @objc func recordScreen(_ sender: Any?) { toggleRecording() }
+
+    /// ⌃⇧5 : ouvre le choix du mode, ou arrête l'enregistrement en cours.
+    /// Comme le reste de cette classe, tout se passe sur le fil principal.
+    func toggleRecording() {
+        MainActor.assumeIsolated { toggleRecordingOnMain() }
+    }
+
+    @MainActor
+    private func toggleRecordingOnMain() {
+        if recorder != nil {
+            stopRecording()
+            return
+        }
+        if RecordingPicker.isPresented {
+            RecordingPicker.dismiss()
+            return
+        }
+        guard !isPreparingRecording, !isCapturing, ensureScreenRecordingPermission() else { return }
+        isPreparingRecording = true
+        RecordingPicker.present { [weak self] choice in
+            guard let self else { return }
+            switch choice {
+            case .none:
+                self.isPreparingRecording = false
+            case .display(let screen):
+                self.countdownThenRecord(.display(screen.displayID), on: screen)
+            case .area(let screen, let rect):
+                self.countdownThenRecord(.area(displayID: screen.displayID, rect: rect), on: screen)
+            case .webPage:
+                self.locatePageThenRecord()
+            }
+        }
+    }
+
+    private func locatePageThenRecord() {
+        guard ensureAccessibilityPermission() else {
+            isPreparingRecording = false
+            return
+        }
+        WebPageCapture.locate { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let page):
+                let center = CGPoint(x: page.viewport.midX, y: page.viewport.midY)
+                let screen = NSScreen.screens.first { $0.globalFrame.contains(center) } ?? NSScreen.screens[0]
+                self.countdownThenRecord(.window(windowID: page.windowID, frame: page.windowFrame, crop: page.viewport),
+                                         on: screen)
+            case .failure(let error):
+                self.isPreparingRecording = false
+                self.showMessage(error.title, detail: error.detail)
+            }
+        }
+    }
+
+    private func countdownThenRecord(_ target: RecordingTarget, on screen: NSScreen) {
+        MainActor.assumeIsolated {
+            RecordingCountdown.run(on: screen, seconds: Self.recordingCountdown) { [weak self] finished in
+                guard let self else { return }
+                guard finished else {
+                    self.isPreparingRecording = false
+                    return
+                }
+                self.beginRecording(target)
+            }
+        }
+    }
+
+    private func beginRecording(_ target: RecordingTarget) {
+        let folder: URL
+        do {
+            folder = try RecordingStore.newFolder()
+        } catch {
+            isPreparingRecording = false
+            showMessage("Impossible de créer le dossier de l'enregistrement", detail: error.localizedDescription)
+            return
+        }
+        let recorder = ScreenRecorder(target: target, folder: folder)
+        recorder.onInterruption = { [weak self] error in
+            guard let self, self.recorder === recorder else { return }
+            // Le flux s'est arrêté tout seul : on garde ce qui a été enregistré.
+            self.stopRecording()
+            self.showMessage("L'enregistrement s'est interrompu", detail: error.localizedDescription)
+        }
+        Task { @MainActor in
+            do {
+                try await recorder.start()
+                self.recorder = recorder
+                self.isPreparingRecording = false
+                if case .display = target {} else {
+                    let overlay = RecordingFrameOverlay(region: target.regionRect)
+                    overlay.show()
+                    self.recordingOverlay = overlay
+                }
+                self.showRecordingStatus(true)
+            } catch {
+                self.isPreparingRecording = false
+                try? FileManager.default.removeItem(at: folder)
+                self.showMessage("L'enregistrement n'a pas pu démarrer", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func stopRecording() {
+        guard let recorder else { return }
+        self.recorder = nil
+        MainActor.assumeIsolated { recordingOverlay?.close() }
+        recordingOverlay = nil
+        showRecordingStatus(false)
+        Task { @MainActor in
+            do {
+                let result = try await recorder.stop()
+                self.openRecording(folder: result.folder)
+            } catch {
+                self.showMessage("L'enregistrement n'a pas pu être terminé", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Pendant un enregistrement, l'icône de la barre des menus devient un bouton d'arrêt.
+    private func showRecordingStatus(_ recording: Bool) {
+        guard let statusItem, let button = statusItem.button else { return }
+        if recording {
+            statusItem.menu = nil
+            let image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Arrêter l'enregistrement")
+            image?.isTemplate = false
+            button.image = image?.withSymbolConfiguration(.init(paletteColors: [.systemRed]))
+            button.toolTip = "Arrêter l'enregistrement (⌃⇧5)"
+            button.target = self
+            button.action = #selector(stopRecording)
+        } else {
+            let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Cliché")
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = "Cliché — captures d'écran"
+            button.action = nil
+            statusItem.menu = statusMenu
+        }
+    }
+
+    /// Ouvre un enregistrement (qui vient d'être fait, ou un ancien) dans l'éditeur.
+    func openRecording(folder: URL) {
+        Task { @MainActor in
+            do {
+                let contents = try RecordingStore.load(folder: folder)
+                let (video, firstFrame) = try await VideoSource.load(url: contents.videoURL)
+                video.displayName = folder.lastPathComponent
+                self.openEditor(document: EditorDocument(video: video, firstFrame: firstFrame, info: contents.info,
+                                                         track: contents.track, folder: folder, edit: contents.edit))
+            } catch {
+                self.showMessage("Impossible d'ouvrir « \(folder.lastPathComponent) »", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func openRecentRecording(_ sender: NSMenuItem) {
+        guard let folder = sender.representedObject as? URL else { return }
+        openRecording(folder: folder)
+    }
+
+    @objc private func revealRecordings(_ sender: Any?) {
+        let folder = RecordingStore.baseFolder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+
     // MARK: - Éditeurs
 
     func openEditor(with loaded: LoadedImage) {
@@ -259,6 +465,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Ouvre une image ou une vidéo dans un nouvel éditeur.
     func openFile(_ url: URL) {
+        if let folder = RecordingStore.recordingFolder(containing: url) {
+            // Vidéo d'un enregistrement fait par Cliché : on retrouve aussi ses zooms et son curseur.
+            openRecording(folder: folder)
+            return
+        }
         let type = UTType(filenameExtension: url.pathExtension)
         let isVideo = VideoConverter.needsConversion(url)
             || (type.map { $0.conforms(to: .movie) || $0.conforms(to: .audiovisualContent) } ?? false)
@@ -380,6 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ⌃⇧2   Capturer une fenêtre
         ⌃⇧3   Capturer l'écran entier
         ⌃⇧4   Capturer la page web du navigateur, sans onglets ni barre d'adresse
+        ⌃⇧5   Enregistrer une vidéo de l'écran (zooms automatiques sur les clics)
 
         macOS va te demander l'autorisation d'enregistrer l'écran : accepte-la, puis relance Cliché.
         """
@@ -411,6 +623,7 @@ enum MainMenu {
         add(fileMenu, "Capturer une fenêtre", #selector(AppDelegate.captureWindow(_:)), "2", [.control, .shift])
         add(fileMenu, "Capturer l'écran entier", #selector(AppDelegate.captureScreen(_:)), "3", [.control, .shift])
         add(fileMenu, "Capturer la page web", #selector(AppDelegate.captureWebPage(_:)), "4", [.control, .shift])
+        add(fileMenu, "Enregistrer une vidéo de l'écran…", #selector(AppDelegate.recordScreen(_:)), "5", [.control, .shift])
         fileMenu.addItem(.separator())
         add(fileMenu, "Ouvrir une image ou une vidéo…", #selector(AppDelegate.openImage(_:)), "o")
         add(fileMenu, "Nouvelle depuis le presse-papiers", #selector(AppDelegate.pasteFromClipboard(_:)), "n")

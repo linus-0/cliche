@@ -60,6 +60,29 @@ enum WebPageCapture {
         }
     }
 
+    /// Où se trouve la page, sans la capturer : sert à enregistrer une vidéo de la page seule.
+    struct Location {
+        let windowID: CGWindowID
+        /// Cadre de la fenêtre et partie visible de la page, en coordonnées globales (origine en haut à gauche).
+        let windowFrame: CGRect
+        let viewport: CGRect
+    }
+
+    /// `completion` est appelé sur le fil principal.
+    static func locate(completion: @escaping (Result<Location, WebPageCaptureError>) -> Void) {
+        var browsers: [pid_t: String] = [:]
+        for app in NSWorkspace.shared.runningApplications
+        where browserBundleIDs.contains(app.bundleIdentifier ?? "") {
+            browsers[app.processIdentifier] = app.localizedName ?? "ce navigateur"
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = findTarget(browsers: browsers).map {
+                Location(windowID: $0.windowID, windowFrame: $0.windowFrame, viewport: $0.viewport)
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
     // MARK: - Déroulé
 
     private struct Target {

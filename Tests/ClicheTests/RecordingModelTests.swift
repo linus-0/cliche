@@ -72,6 +72,11 @@ import Testing
     #expect(state.edit.segments[1].end == 10)
     #expect(abs(state.edit.segments[1].start - 8) < 0.0001)
 
+    // Tirer le bord gauche du second au-delà de son voisin : la fin ne bouge pas.
+    state.updateZoom(second.id, start: 1, end: 10)
+    #expect(state.edit.segments[1].start == 5)
+    #expect(state.edit.segments[1].end == 10)
+
     state.removeZoom(first.id)
     #expect(state.edit.segments.count == 1)
     state.undo()

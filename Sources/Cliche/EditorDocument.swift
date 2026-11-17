@@ -56,6 +56,16 @@ final class EditorDocument: ObservableObject {
     private var frameTask: Task<Void, Never>?
     private var pendingTime: Double?
 
+    // Enregistrement d'écran (nil pour une image ou une vidéo importée)
+    /// Montage : passages gardés, zooms, réglages du curseur, tête de lecture.
+    let recording: RecordingEditorState?
+    let recordingInfo: RecordingInfo?
+    /// Dossier de l'enregistrement : le montage y est sauvegardé au fil de l'eau.
+    let recordingFolder: URL?
+    /// Images des curseurs vus pendant l'enregistrement, préparées une fois.
+    let cursorImages: [Int: CursorImage]
+    private var recordingObservers = Set<AnyCancellable>()
+
     // Annotations
     @Published var annotations: [Annotation] = []
     @Published var selectedID: UUID? {
@@ -115,11 +125,34 @@ final class EditorDocument: ObservableObject {
         self.trimEnd = video.duration
     }
 
-    init(image: CGImage, pixelScale: CGFloat, video: VideoSource? = nil) {
+    /// Enregistrement d'écran fait par Cliché. `edit` : montage sauvegardé lors d'une ouverture précédente.
+    convenience init(video: VideoSource, firstFrame: CGImage, info: RecordingInfo, track: CursorTrack,
+                     folder: URL?, edit: RecordingEdit? = nil) {
+        var initial = edit ?? RecordingEdit(zoom: RecordingStore.defaultZoom, cursor: RecordingStore.defaultCursor)
+        if edit == nil {
+            // Premier montage : un zoom sur chaque groupe de clics.
+            initial.segments = AutoZoom.segments(clicks: track.clicks, duration: video.duration, settings: initial.zoom)
+        }
+        let state = RecordingEditorState(duration: video.duration, track: track, edit: initial)
+        state.autoZoomProvider = { settings in
+            AutoZoom.segments(clicks: track.clicks, duration: video.duration, settings: settings)
+        }
+        self.init(image: firstFrame, pixelScale: CGFloat(info.scale), video: video,
+                  recording: state, recordingInfo: info, recordingFolder: folder)
+        self.trimEnd = video.duration
+        observeRecording(state)
+    }
+
+    init(image: CGImage, pixelScale: CGFloat, video: VideoSource? = nil,
+         recording: RecordingEditorState? = nil, recordingInfo: RecordingInfo? = nil, recordingFolder: URL? = nil) {
         self.sourceImage = image
         self.image = image
         self.pixelScale = max(1, pixelScale)
         self.video = video
+        self.recording = recording
+        self.recordingInfo = recordingInfo
+        self.recordingFolder = recordingFolder
+        self.cursorImages = recording.map { CursorImageLibrary.images(for: $0.track) } ?? [:]
 
         let defaults = UserDefaults.standard
         self.color = RGBA(hexString: defaults.string(forKey: Keys.color) ?? "") ?? RGBA.annotationPalette[0]
@@ -134,6 +167,25 @@ final class EditorDocument: ObservableObject {
         self.aspect = AspectPreset(rawValue: defaults.string(forKey: Keys.aspect) ?? "") ?? .auto
         self.closeAfterCopy = defaults.bool(forKey: Keys.closeAfterCopy)
         self.tool = Tool(rawValue: defaults.string(forKey: Keys.tool) ?? "") ?? .rectangle
+    }
+
+    /// Sauvegarde le montage peu après chaque changement, et retient les réglages pour la prochaine fois.
+    private func observeRecording(_ state: RecordingEditorState) {
+        state.$edit
+            .dropFirst()
+            .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
+            .sink { [weak self] edit in
+                RecordingStore.defaultZoom = edit.zoom
+                RecordingStore.defaultCursor = edit.cursor
+                if let folder = self?.recordingFolder { RecordingStore.save(edit, in: folder) }
+            }
+            .store(in: &recordingObservers)
+    }
+
+    /// Sauvegarde immédiate (à la fermeture de la fenêtre).
+    func saveRecordingEdit() {
+        guard let recording, let recordingFolder else { return }
+        RecordingStore.save(recording.edit, in: recordingFolder)
     }
 
     // MARK: - Recadrage

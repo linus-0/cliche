@@ -1,0 +1,937 @@
+import AppKit
+import SwiftUI
+
+// Ligne de temps du montage d'un enregistrement : barre de commandes, règle graduée,
+// piste des passages, piste des zooms et tête de lecture.
+//
+// Tout est placé en temps de SORTIE : x = temps de sortie × points par seconde, et toute
+// la vidéo montée tient dans la largeur disponible (pas de défilement).
+
+// MARK: - Formats d'affichage (virgule décimale)
+
+enum RecordingUIFormat {
+    /// « 2,0 » : nombre à virgule, quels que soient les réglages régionaux.
+    static func decimal(_ value: Double, digits: Int = 1) -> String {
+        String(format: "%.\(digits)f", value).replacingOccurrences(of: ".", with: ",")
+    }
+
+    /// « ×2,0 » : force d'un zoom, taille du curseur.
+    static func factor(_ value: Double) -> String {
+        "×" + decimal(value)
+    }
+
+    /// « ×2 », « ×1,5 », « ×0,5 » : vitesse de lecture.
+    static func speed(_ value: Double) -> String {
+        let rounded = (value * 100).rounded() / 100
+        if rounded == rounded.rounded() { return "×\(Int(rounded))" }
+        var text = decimal(rounded, digits: 2)
+        if text.hasSuffix("0") { text.removeLast() }
+        return "×" + text
+    }
+
+    /// « 0,7 s »
+    static func seconds(_ value: Double) -> String {
+        decimal(value) + " s"
+    }
+
+    /// « 50 % »
+    static func percent(_ value: Double) -> String {
+        "\(Int((value * 100).rounded())) %"
+    }
+
+    /// « 0:03,5 » : minutes, secondes et dixièmes.
+    static func time(_ seconds: Double) -> String {
+        formatTime(seconds.isFinite ? seconds : 0).replacingOccurrences(of: ".", with: ",")
+    }
+
+    /// Durée courte d'un passage : « 3,2 s » en dessous d'une minute, « 1:05,0 » au-delà.
+    static func duration(_ value: Double) -> String {
+        value < 60 ? seconds(value) : time(value)
+    }
+}
+
+// MARK: - Calculs de la ligne de temps (sans interface)
+
+enum TimelineMath {
+    /// Bords d'un zoom en temps de sortie. Un bord coupé est ramené au bord gardé le plus proche ;
+    /// nil si le zoom est entièrement hors des passages gardés.
+    static func zoomOutputRange(_ segment: ZoomSegment, in timeline: ClipTimeline) -> ClosedRange<Double>? {
+        guard timeline.clips.contains(where: { $0.start < segment.end && $0.end > segment.start }) else { return nil }
+        let start = timeline.outputTime(source: segment.start) ?? timeline.nearestOutputTime(source: segment.start)
+        let end = timeline.outputTime(source: segment.end) ?? timeline.nearestOutputTime(source: segment.end)
+        guard end > start else { return nil }
+        return start...end
+    }
+
+    /// Plage libre (temps source) dans laquelle un zoom peut bouger sans toucher ses voisins.
+    static func freeRange(for segment: ZoomSegment, among segments: [ZoomSegment], duration: Double) -> ClosedRange<Double> {
+        let middle = (segment.start + segment.end) / 2
+        var lower = 0.0
+        var upper = duration
+        for other in segments where other.id != segment.id {
+            if other.end <= middle { lower = max(lower, other.end) }
+            if other.start >= middle { upper = min(upper, other.start) }
+        }
+        return lower...max(lower, upper)
+    }
+
+    /// Zoom déplacé de `delta` secondes de sortie : sa durée à l'écran est gardée.
+    /// Renvoie les nouveaux bords en temps source, ou nil s'il n'y a pas la place.
+    static func movedZoom(outputStart: Double, outputEnd: Double, delta: Double,
+                          timeline: ClipTimeline, free: ClosedRange<Double>) -> (start: Double, end: Double)? {
+        let minimum = RecordingEditorState.minimumZoomLength
+        let bounds = outputBounds(of: free, in: timeline)
+        let length = max(0, outputEnd - outputStart)
+        // Contre un voisin ou un bout de la vidéo, le zoom bute sans rétrécir.
+        let newStart = max(min(outputStart + delta, bounds.upperBound - length), bounds.lowerBound)
+        let newEnd = min(newStart + length, bounds.upperBound)
+        var start = max(timeline.sourceTime(output: newStart), free.lowerBound)
+        var end = min(sourceTime(outputEnd: newEnd, in: timeline), free.upperBound)
+        if end - start < minimum {
+            end = min(start + minimum, free.upperBound)
+            start = max(free.lowerBound, min(start, end - minimum))
+        }
+        guard end - start >= minimum - 0.0001 else { return nil }
+        return (start, end)
+    }
+
+    /// Nouveau début (temps source) d'un zoom dont on tire le bord gauche de `delta` secondes de sortie.
+    static func resizedZoomStart(outputStart: Double, outputEnd: Double, sourceEnd: Double, delta: Double,
+                                 timeline: ClipTimeline, free: ClosedRange<Double>) -> Double? {
+        let minimum = RecordingEditorState.minimumZoomLength
+        let bounds = outputBounds(of: free, in: timeline)
+        let newOutput = min(max(outputStart + delta, bounds.lowerBound), outputEnd)
+        let start = max(free.lowerBound, min(timeline.sourceTime(output: newOutput), sourceEnd - minimum))
+        guard sourceEnd - start >= minimum - 0.0001 else { return nil }
+        return start
+    }
+
+    /// Nouvelle fin (temps source) d'un zoom dont on tire le bord droit de `delta` secondes de sortie.
+    static func resizedZoomEnd(outputStart: Double, outputEnd: Double, sourceStart: Double, delta: Double,
+                               timeline: ClipTimeline, free: ClosedRange<Double>) -> Double? {
+        let minimum = RecordingEditorState.minimumZoomLength
+        let bounds = outputBounds(of: free, in: timeline)
+        let newOutput = max(min(outputEnd + delta, bounds.upperBound), outputStart)
+        let end = min(free.upperBound, max(sourceTime(outputEnd: newOutput, in: timeline), sourceStart + minimum))
+        guard end - sourceStart >= minimum - 0.0001 else { return nil }
+        return end
+    }
+
+    /// Plage libre d'un zoom, ramenée en temps de sortie (une borne coupée va au bord gardé le plus proche).
+    static func outputBounds(of free: ClosedRange<Double>, in timeline: ClipTimeline) -> ClosedRange<Double> {
+        let lower = min(max(timeline.nearestOutputTime(source: free.lowerBound), 0), timeline.outputDuration)
+        let upper = min(max(timeline.nearestOutputTime(source: free.upperBound), lower), timeline.outputDuration)
+        return lower...max(lower, upper)
+    }
+
+    /// Temps source d'une FIN de bloc placée à l'instant de sortie `time`. À la jonction de deux passages,
+    /// c'est la fin du premier (et non le début du suivant, comme `sourceTime(output:)`), pour que le bloc
+    /// n'englobe pas la partie coupée entre les deux.
+    static func sourceTime(outputEnd time: Double, in timeline: ClipTimeline) -> Double {
+        guard !timeline.clips.isEmpty else { return 0 }
+        var index = 0
+        for candidate in timeline.clips.indices where time > timeline.outputStarts[candidate] + 0.000001 {
+            index = candidate
+        }
+        let clip = timeline.clips[index]
+        let local = max(0, time - timeline.outputStarts[index]) * clip.speed
+        return min(clip.start + local, clip.end)
+    }
+
+    /// Pas de la règle : écart entre deux libellés (en secondes) et nombre de petites graduations entre eux.
+    static func rulerStep(pointsPerSecond: Double, minimumSpacing: Double = 64) -> (major: Double, divisions: Int) {
+        let steps: [(Double, Int)] = [
+            (0.1, 2), (0.2, 2), (0.5, 5), (1, 2), (2, 2), (5, 5), (10, 2), (15, 3), (30, 3),
+            (60, 4), (120, 4), (300, 5), (600, 2), (900, 3), (1800, 3), (3600, 4)
+        ]
+        guard pointsPerSecond > 0 else { return (1, 2) }
+        for (major, divisions) in steps where major * pointsPerSecond >= minimumSpacing {
+            return (major, divisions)
+        }
+        var major = 7200.0
+        while major * pointsPerSecond < minimumSpacing { major *= 2 }
+        return (major, 2)
+    }
+
+    /// Libellé d'une graduation : « 0:05 », ou « 0:00,5 » quand le pas est inférieur à la seconde.
+    static func rulerLabel(_ time: Double, step: Double) -> String {
+        if step < 1 { return RecordingUIFormat.time(time) }
+        let total = Int(time.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+// MARK: - Échelle : temps de sortie ↔ points
+
+private struct TimelineScale {
+    /// Largeur disponible, en points.
+    let width: CGFloat
+    /// Durée (temps de sortie) représentée par toute la largeur.
+    let duration: Double
+    /// Décalage du contenu, en secondes (pendant qu'on rogne le début d'un passage).
+    var shift = 0.0
+
+    var pointsPerSecond: Double {
+        duration > 0 && width > 0 ? Double(width) / duration : 0
+    }
+
+    func x(_ time: Double) -> CGFloat {
+        CGFloat((time + shift) * pointsPerSecond)
+    }
+
+    func length(_ seconds: Double) -> CGFloat {
+        CGFloat(max(0, seconds) * pointsPerSecond)
+    }
+
+    func time(atX x: CGFloat) -> Double {
+        let scale = pointsPerSecond
+        return scale > 0 ? Double(x) / scale - shift : 0
+    }
+}
+
+private enum TimelineMetrics {
+    static let bar: CGFloat = 40
+    static let top: CGFloat = 4
+    static let ruler: CGFloat = 24
+    static let clipTrack: CGFloat = 42
+    static let gap: CGFloat = 6
+    static let zoomTrack: CGFloat = 32
+    static let bottom: CGFloat = 10
+    static let side: CGFloat = 14
+
+    static let clipY = ruler
+    static let zoomY = ruler + clipTrack + gap
+    static let tracks = ruler + clipTrack + gap + zoomTrack
+    static let total = bar + top + tracks + bottom
+}
+
+/// Geste en cours sur un bloc (passage ou zoom), avec les valeurs relevées à son début.
+private struct BlockDrag {
+    enum Kind {
+        case clipStart, clipBody, clipEnd
+        case zoomStart, zoomBody, zoomEnd
+    }
+
+    let id: UUID
+    let kind: Kind
+    /// Échelle au début du geste : elle ne doit pas changer en cours de route.
+    let pointsPerSecond: Double
+    /// Vrai une fois que la souris a vraiment bougé (un simple clic ne modifie rien).
+    var moved = false
+    /// Bornes du bloc en temps source.
+    var sourceStart = 0.0
+    var sourceEnd = 0.0
+    /// Bornes affichées en temps de sortie (zooms).
+    var outputStart = 0.0
+    var outputEnd = 0.0
+    /// Vitesse du passage.
+    var speed = 1.0
+    /// Plage libre autour du zoom, en temps source.
+    var free: ClosedRange<Double> = 0...0
+}
+
+// MARK: - Ligne de temps
+
+struct RecordingTimelineView: View {
+    @ObservedObject var state: RecordingEditorState
+
+    @State private var drag: BlockDrag?
+    /// Durée de sortie au début d'un rognage : l'échelle reste figée tant qu'on tient le bord.
+    @State private var frozenDuration: Double?
+    @GestureState private var gestureActive = false
+    @FocusState private var focused: Bool
+
+    private static let space = "ligne-de-temps"
+
+    init(state: RecordingEditorState) {
+        _state = ObservedObject(wrappedValue: state)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            commandBar
+            tracks
+        }
+        .frame(height: TimelineMetrics.total)
+        .focusable(true, interactions: .edit)
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            guard deletable != nil else { return .ignored }
+            deleteSelection()
+            return .handled
+        }
+        .onChange(of: gestureActive) { _, active in
+            if !active { endDrag() }
+        }
+    }
+
+    // MARK: Barre de commandes
+
+    private var commandBar: some View {
+        ViewThatFits(in: .horizontal) {
+            commandRow(compact: false)
+            commandRow(compact: true)
+        }
+        .padding(.horizontal, TimelineMetrics.side)
+        .frame(height: TimelineMetrics.bar)
+    }
+
+    private func commandRow(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                focused = true
+                state.togglePlay()
+            } label: {
+                Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                    .frame(width: 14)
+            }
+            .help(state.isPlaying ? "Mettre en pause" : "Lire la vidéo")
+
+            HStack(spacing: 4) {
+                Text(RecordingUIFormat.time(state.currentTime))
+                Text("/ " + RecordingUIFormat.time(state.outputDuration))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            .help("Position de la lecture / durée de la vidéo montée")
+
+            Divider().frame(height: 22)
+
+            Button {
+                focused = true
+                // Le passage créé devient la seule sélection (comme après un clic sur un bloc).
+                if state.splitClip(atOutput: state.currentTime) { state.selectedSegmentID = nil }
+            } label: {
+                Label("Couper", systemImage: "scissors")
+            }
+            .disabled(!canSplit)
+            .help(canSplit ? "Couper le passage en deux à la tête de lecture"
+                           : "Place la tête de lecture à l'endroit où couper (pas trop près d'un bord)")
+
+            speedMenu(compact: compact)
+
+            Divider().frame(height: 22)
+
+            Button {
+                focused = true
+                if state.addZoom(atOutput: state.currentTime) != nil {
+                    state.selectedClipID = nil
+                } else {
+                    NSSound.beep()
+                }
+            } label: {
+                Label("Zoom", systemImage: "plus.magnifyingglass")
+            }
+            .disabled(!canAddZoom)
+            .help(canAddZoom ? "Ajouter un zoom à la tête de lecture" : "Pas assez de place ici pour un nouveau zoom")
+
+            Button {
+                focused = true
+                state.regenerateAutoZooms()
+            } label: {
+                Label("Zooms auto", systemImage: "wand.and.stars")
+            }
+            .disabled(!state.hasCursor)
+            .help(state.hasCursor ? "Recréer les zooms automatiques à partir des clics de souris"
+                                  : "Cette vidéo n'a pas de suivi de la souris")
+
+            Spacer(minLength: 8)
+
+            Button {
+                focused = true
+                deleteSelection()
+            } label: {
+                Image(systemName: "trash")
+            }
+            .disabled(deletable == nil)
+            .help(deleteHelp)
+
+            Divider().frame(height: 22)
+
+            Button { state.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .buttonStyle(.borderless)
+                .disabled(!state.canUndo)
+                .help("Annuler la dernière modification du montage")
+            Button { state.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .buttonStyle(.borderless)
+                .disabled(!state.canRedo)
+                .help("Rétablir la modification annulée")
+        }
+        .labelStyle(CommandLabelStyle(compact: compact))
+    }
+
+    private func speedMenu(compact: Bool) -> some View {
+        let clip = selectedClip
+        return Menu {
+            ForEach(RecordingEditorState.speeds, id: \.self) { speed in
+                Toggle(RecordingUIFormat.speed(speed), isOn: Binding(
+                    get: { clip?.speed == speed },
+                    set: { isOn in
+                        if isOn, let clip { state.setClipSpeed(clip.id, speed: speed) }
+                    }
+                ))
+            }
+        } label: {
+            if compact {
+                Image(systemName: "speedometer")
+            } else {
+                Label("Vitesse", systemImage: "speedometer")
+            }
+        }
+        .fixedSize()
+        .disabled(clip == nil)
+        .help(clip == nil ? "Sélectionne un passage pour changer sa vitesse" : "Vitesse du passage sélectionné")
+    }
+
+    // MARK: Ce que les commandes peuvent faire
+
+    private var selectedClip: Clip? {
+        guard let id = state.selectedClipID else { return nil }
+        return state.edit.clips.first { $0.id == id }
+    }
+
+    private var canSplit: Bool {
+        let timeline = state.timeline
+        guard let index = timeline.clipIndex(output: state.currentTime) else { return false }
+        let clip = timeline.clips[index]
+        let cut = timeline.sourceTime(output: state.currentTime)
+        return cut - clip.start >= RecordingEditorState.minimumClipLength
+            && clip.end - cut >= RecordingEditorState.minimumClipLength
+    }
+
+    /// Même règle que `addZoom(atOutput:)` : pas dans un zoom existant, et assez de place avant le suivant.
+    private var canAddZoom: Bool {
+        let source = state.timeline.sourceTime(output: state.currentTime)
+        var upper = state.duration
+        for segment in state.edit.segments {
+            if segment.start < source && segment.end > source { return false }
+            if segment.start >= source { upper = min(upper, segment.start) }
+        }
+        return min(source + 2, upper) - source >= RecordingEditorState.minimumZoomLength
+    }
+
+    private enum Deletable {
+        case zoom(UUID)
+        case clip(UUID)
+    }
+
+    /// Ce que la corbeille supprimerait : le zoom sélectionné, sinon le passage sélectionné (s'il n'est pas le dernier).
+    private var deletable: Deletable? {
+        if let id = state.selectedSegmentID, state.edit.segments.contains(where: { $0.id == id }) {
+            return .zoom(id)
+        }
+        if let id = state.selectedClipID, state.edit.clips.count > 1, state.edit.clips.contains(where: { $0.id == id }) {
+            return .clip(id)
+        }
+        return nil
+    }
+
+    private var deleteHelp: String {
+        switch deletable {
+        case .zoom: return "Supprimer le zoom sélectionné (touche Suppr)"
+        case .clip: return "Supprimer le passage sélectionné (touche Suppr)"
+        case nil:
+            return selectedClip != nil ? "Impossible de supprimer le seul passage restant"
+                                       : "Sélectionne un zoom ou un passage pour le supprimer"
+        }
+    }
+
+    private func deleteSelection() {
+        switch deletable {
+        case .zoom(let id): state.removeZoom(id)
+        case .clip(let id): state.removeClip(id)
+        case nil: break
+        }
+    }
+
+    // MARK: Pistes
+
+    private var displayDuration: Double {
+        max(state.outputDuration, frozenDuration ?? 0, 0.001)
+    }
+
+    /// Quand on rogne le début d'un passage, le contenu est décalé pour que le bord suive la souris ;
+    /// tout se remet en place quand on lâche.
+    private var contentShift: Double {
+        guard let frozenDuration, drag?.kind == .clipStart else { return 0 }
+        return max(0, frozenDuration - state.outputDuration)
+    }
+
+    private var tracks: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let scale = TimelineScale(width: width, duration: displayDuration, shift: contentShift)
+            let timeline = state.timeline
+            let zooms = zoomPlacements(timeline)
+            ZStack(alignment: .topLeading) {
+                // Fond : cliquer ou glisser hors des blocs déplace la tête de lecture.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(seekGesture(scale))
+
+                TimelineRuler(scale: scale)
+                    .frame(width: width, height: TimelineMetrics.ruler)
+                    .allowsHitTesting(false)
+
+                trackBackground(width: width, height: TimelineMetrics.clipTrack)
+                    .offset(y: TimelineMetrics.clipY)
+                clipBlocks(timeline, scale: scale)
+                ClickMarks(times: state.track.clicks.compactMap { timeline.outputTime(source: $0.t) }, scale: scale)
+                    .frame(width: width, height: TimelineMetrics.clipTrack)
+                    .offset(y: TimelineMetrics.clipY)
+                    .allowsHitTesting(false)
+
+                trackBackground(width: width, height: TimelineMetrics.zoomTrack)
+                    .offset(y: TimelineMetrics.zoomY)
+                if zooms.isEmpty {
+                    Text(state.hasCursor ? "Aucun zoom : clique sur « Zoom » ou « Zooms auto » pour en ajouter"
+                                         : "Aucun zoom : clique sur « Zoom » pour en ajouter un")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .frame(width: width, height: TimelineMetrics.zoomTrack)
+                        .offset(y: TimelineMetrics.zoomY)
+                        .allowsHitTesting(false)
+                }
+                zoomBlocks(zooms, scale: scale)
+
+                PlayheadView()
+                    .frame(width: PlayheadView.width, height: TimelineMetrics.tracks)
+                    .offset(x: scale.x(min(state.currentTime, state.outputDuration)) - PlayheadView.width / 2)
+                    .allowsHitTesting(false)
+            }
+            .frame(width: width, height: geo.size.height, alignment: .topLeading)
+            .coordinateSpace(name: Self.space)
+        }
+        .frame(height: TimelineMetrics.tracks)
+        .padding(.horizontal, TimelineMetrics.side)
+        .padding(.top, TimelineMetrics.top)
+        .padding(.bottom, TimelineMetrics.bottom)
+    }
+
+    private func trackBackground(width: CGFloat, height: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color.primary.opacity(0.06))
+            .frame(width: width, height: height)
+            .allowsHitTesting(false)
+    }
+
+    private func clipBlocks(_ timeline: ClipTimeline, scale: TimelineScale) -> some View {
+        ForEach(Array(timeline.clips.enumerated()), id: \.element.id) { index, clip in
+            let width = max(1, scale.length(clip.outputDuration))
+            ClipBlockView(clip: clip, isSelected: state.selectedClipID == clip.id, width: width)
+                .overlay {
+                    blockHandles(id: clip.id, width: width, scale: scale,
+                                 start: .clipStart, middle: .clipBody, end: .clipEnd)
+                }
+                .frame(width: width, height: TimelineMetrics.clipTrack)
+                .help("Passage de \(RecordingUIFormat.duration(clip.outputDuration)) : clique pour le sélectionner, tire un bord pour le rogner")
+                .offset(x: scale.x(timeline.outputStarts[index]), y: TimelineMetrics.clipY)
+        }
+    }
+
+    private struct ZoomPlacement: Identifiable {
+        let segment: ZoomSegment
+        let range: ClosedRange<Double>
+        var id: UUID { segment.id }
+    }
+
+    private func zoomPlacements(_ timeline: ClipTimeline) -> [ZoomPlacement] {
+        state.edit.segments.compactMap { segment in
+            TimelineMath.zoomOutputRange(segment, in: timeline).map { ZoomPlacement(segment: segment, range: $0) }
+        }
+    }
+
+    private func zoomBlocks(_ zooms: [ZoomPlacement], scale: TimelineScale) -> some View {
+        ForEach(zooms) { zoom in
+            let width: CGFloat = max(6, scale.length(zoom.range.upperBound - zoom.range.lowerBound))
+            let x: CGFloat = scale.x(zoom.range.lowerBound)
+            ZoomBlockView(segment: zoom.segment, isSelected: state.selectedSegmentID == zoom.id, width: width)
+                .overlay {
+                    blockHandles(id: zoom.id, width: width, scale: scale,
+                                 start: .zoomStart, middle: .zoomBody, end: .zoomEnd)
+                }
+                .frame(width: width, height: TimelineMetrics.zoomTrack - 4)
+                .opacity(state.edit.zoom.enabled ? 1 : 0.45)
+                .help(zoomHelp(zoom.segment))
+                .offset(x: x, y: TimelineMetrics.zoomY + 2)
+        }
+    }
+
+    private func zoomHelp(_ segment: ZoomSegment) -> String {
+        let name = segment.isAutomatic ? "Zoom automatique" : "Zoom"
+        return "\(name) \(RecordingUIFormat.factor(segment.scale)) : glisse pour le déplacer, tire un bord pour changer sa durée"
+    }
+
+    /// Zones sensibles d'un bloc : bord gauche, corps, bord droit. Chacune porte son propre geste,
+    /// si bien que le rôle du geste ne dépend d'aucun calcul de position.
+    private func blockHandles(id: UUID, width: CGFloat, scale: TimelineScale,
+                              start: BlockDrag.Kind, middle: BlockDrag.Kind, end: BlockDrag.Kind) -> some View {
+        let handle = min(8, width / 3)
+        return HStack(spacing: 0) {
+            Color.clear
+                .frame(width: handle)
+                .contentShape(Rectangle())
+                .gesture(blockGesture(start, id: id, scale: scale))
+                .modifier(ResizeCursorOnHover())
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(blockGesture(middle, id: id, scale: scale))
+            Color.clear
+                .frame(width: handle)
+                .contentShape(Rectangle())
+                .gesture(blockGesture(end, id: id, scale: scale))
+                .modifier(ResizeCursorOnHover())
+        }
+    }
+
+    // MARK: Gestes
+
+    private func seekGesture(_ scale: TimelineScale) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                focused = true
+                state.seek(toOutput: scale.time(atX: value.location.x))
+            }
+    }
+
+    /// Le déplacement est mesuré dans le repère fixe des pistes : il reste juste même si le bloc bouge sous la souris.
+    private func blockGesture(_ kind: BlockDrag.Kind, id: UUID, scale: TimelineScale) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+            .updating($gestureActive) { _, active, _ in active = true }
+            .onChanged { value in
+                dragChanged(kind, id: id, translation: value.translation.width, scale: scale)
+            }
+            .onEnded { _ in endDrag() }
+    }
+
+    private func dragChanged(_ kind: BlockDrag.Kind, id: UUID, translation: CGFloat, scale: TimelineScale) {
+        var session: BlockDrag
+        if let current = drag, current.id == id, current.kind == kind {
+            session = current
+        } else {
+            // Début du geste : le bloc est sélectionné dès l'appui.
+            select(kind, id: id)
+            guard let started = makeSession(kind, id: id, scale: scale) else { return }
+            session = started
+            drag = started
+        }
+        if !session.moved {
+            guard kind != .clipBody, abs(translation) >= 3 else { return }
+            session.moved = true
+            drag = session
+            // Une seule annulation pour tout le geste.
+            state.registerUndo()
+            if kind == .clipStart || kind == .clipEnd { frozenDuration = state.outputDuration }
+        }
+        apply(session, translation: Double(translation))
+    }
+
+    private func select(_ kind: BlockDrag.Kind, id: UUID) {
+        focused = true
+        switch kind {
+        case .clipStart, .clipBody, .clipEnd:
+            if state.selectedClipID != id { state.selectedClipID = id }
+            if state.selectedSegmentID != nil { state.selectedSegmentID = nil }
+        case .zoomStart, .zoomBody, .zoomEnd:
+            if state.selectedSegmentID != id { state.selectedSegmentID = id }
+            if state.selectedClipID != nil { state.selectedClipID = nil }
+        }
+    }
+
+    private func makeSession(_ kind: BlockDrag.Kind, id: UUID, scale: TimelineScale) -> BlockDrag? {
+        let pointsPerSecond = scale.pointsPerSecond
+        guard pointsPerSecond > 0 else { return nil }
+        var session = BlockDrag(id: id, kind: kind, pointsPerSecond: pointsPerSecond)
+        switch kind {
+        case .clipStart, .clipBody, .clipEnd:
+            guard let clip = state.edit.clips.first(where: { $0.id == id }) else { return nil }
+            session.sourceStart = clip.start
+            session.sourceEnd = clip.end
+            session.speed = max(clip.speed, 0.01)
+        case .zoomStart, .zoomBody, .zoomEnd:
+            guard let segment = state.edit.segments.first(where: { $0.id == id }),
+                  let range = TimelineMath.zoomOutputRange(segment, in: state.timeline) else { return nil }
+            session.sourceStart = segment.start
+            session.sourceEnd = segment.end
+            session.outputStart = range.lowerBound
+            session.outputEnd = range.upperBound
+            session.free = TimelineMath.freeRange(for: segment, among: state.edit.segments, duration: state.duration)
+        }
+        return session
+    }
+
+    private func apply(_ session: BlockDrag, translation: Double) {
+        // Déplacement en secondes de sortie, à l'échelle du début du geste.
+        let delta = translation / session.pointsPerSecond
+        switch session.kind {
+        case .clipBody:
+            break
+        case .clipStart:
+            // Temps source = temps de sortie × vitesse du passage.
+            state.trimClip(session.id, start: session.sourceStart + delta * session.speed)
+        case .clipEnd:
+            state.trimClip(session.id, end: session.sourceEnd + delta * session.speed)
+        case .zoomBody:
+            if let moved = TimelineMath.movedZoom(outputStart: session.outputStart, outputEnd: session.outputEnd,
+                                                  delta: delta, timeline: state.timeline, free: session.free) {
+                state.updateZoom(session.id, start: moved.start, end: moved.end)
+            }
+        case .zoomStart:
+            if let start = TimelineMath.resizedZoomStart(outputStart: session.outputStart, outputEnd: session.outputEnd,
+                                                         sourceEnd: session.sourceEnd, delta: delta,
+                                                         timeline: state.timeline, free: session.free) {
+                state.updateZoom(session.id, start: start, end: session.sourceEnd)
+            }
+        case .zoomEnd:
+            if let end = TimelineMath.resizedZoomEnd(outputStart: session.outputStart, outputEnd: session.outputEnd,
+                                                     sourceStart: session.sourceStart, delta: delta,
+                                                     timeline: state.timeline, free: session.free) {
+                state.updateZoom(session.id, start: session.sourceStart, end: end)
+            }
+        }
+    }
+
+    /// Fin du geste (ou geste interrompu) : l'échelle figée est relâchée en douceur.
+    private func endDrag() {
+        guard drag != nil || frozenDuration != nil else { return }
+        if frozenDuration != nil {
+            withAnimation(.easeOut(duration: 0.18)) {
+                drag = nil
+                frozenDuration = nil
+            }
+        } else {
+            drag = nil
+        }
+    }
+}
+
+// MARK: - Éléments de la ligne de temps
+
+/// Libellé des boutons : icône et titre, ou icône seule quand la place manque.
+private struct CommandLabelStyle: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+            if !compact {
+                configuration.title
+            }
+        }
+    }
+}
+
+/// Curseur « redimensionner » au survol d'un bord.
+private struct ResizeCursorOnHover: ViewModifier {
+    @State private var pushed = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                if inside, !pushed {
+                    NSCursor.resizeLeftRight.push()
+                    pushed = true
+                } else if !inside, pushed {
+                    NSCursor.pop()
+                    pushed = false
+                }
+            }
+            .onDisappear {
+                if pushed {
+                    NSCursor.pop()
+                    pushed = false
+                }
+            }
+    }
+}
+
+/// Deux petites poignées, visibles sur le bloc sélectionné.
+private struct BlockGrips: View {
+    let color: Color
+
+    var body: some View {
+        HStack {
+            Capsule().fill(color).frame(width: 2, height: 12)
+            Spacer(minLength: 0)
+            Capsule().fill(color).frame(width: 2, height: 12)
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+private struct ClipBlockView: View {
+    let clip: Clip
+    let isSelected: Bool
+    let width: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        ZStack {
+            shape.fill(Color.accentColor.opacity(isSelected ? 0.42 : 0.2))
+            shape.strokeBorder(Color.accentColor.opacity(isSelected ? 1 : 0.5), lineWidth: isSelected ? 2 : 1)
+            label
+            if isSelected, width >= 28 {
+                BlockGrips(color: Color.accentColor)
+            }
+        }
+        // Un filet sépare deux passages voisins.
+        .padding(.horizontal, width > 3 ? 0.5 : 0)
+        .clipped()
+    }
+
+    private var durationText: some View {
+        Text(RecordingUIFormat.duration(clip.outputDuration))
+            .font(.caption)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private var speedBadge: some View {
+        Text(RecordingUIFormat.speed(clip.speed))
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .foregroundStyle(Color.white)
+            .background(Color.accentColor, in: Capsule())
+    }
+
+    /// Durée et pastille de vitesse, selon la place disponible.
+    @ViewBuilder
+    private var label: some View {
+        if clip.speed != 1 {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    durationText
+                    speedBadge
+                }
+                .padding(.horizontal, 10)
+                speedBadge.padding(.horizontal, 3)
+                Color.clear.frame(width: 0, height: 0)
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                durationText.padding(.horizontal, 10)
+                Color.clear.frame(width: 0, height: 0)
+            }
+        }
+    }
+}
+
+private struct ZoomBlockView: View {
+    let segment: ZoomSegment
+    let isSelected: Bool
+    let width: CGFloat
+
+    private let tint = Color.indigo
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        ZStack {
+            shape.fill(tint.opacity(isSelected ? 0.45 : (segment.isAutomatic ? 0.14 : 0.28)))
+            // Zoom automatique : contour en pointillés. Zoom manuel : contour plein.
+            shape.strokeBorder(tint.opacity(isSelected ? 1 : 0.65),
+                               style: StrokeStyle(lineWidth: isSelected ? 2 : 1, dash: segment.isAutomatic ? [4, 3] : []))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    if segment.isAutomatic {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 9))
+                    }
+                    scaleText
+                }
+                .padding(.horizontal, 9)
+                scaleText.padding(.horizontal, 3)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            if isSelected, width >= 28 {
+                BlockGrips(color: tint)
+            }
+        }
+        .clipped()
+    }
+
+    private var scaleText: some View {
+        Text(RecordingUIFormat.factor(segment.scale))
+            .font(.caption)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+    }
+}
+
+/// Règle graduée : graduations et libellés espacés selon la durée affichée.
+private struct TimelineRuler: View {
+    let scale: TimelineScale
+
+    var body: some View {
+        Canvas { context, size in
+            let pointsPerSecond = scale.pointsPerSecond
+            guard pointsPerSecond > 0, size.width > 0 else { return }
+            let step = TimelineMath.rulerStep(pointsPerSecond: pointsPerSecond)
+            let minor = step.major / Double(step.divisions)
+            // On gradue le temps visible, de 0 jusqu'au bord droit.
+            let visibleEnd = scale.time(atX: size.width)
+            let count = min(max(Int((visibleEnd / minor + 0.0001).rounded(.down)), 0), 4000)
+            for index in 0...count {
+                let time = Double(index) * minor
+                let x = scale.x(time).rounded() + 0.5
+                guard x >= 0, x <= size.width + 0.5 else { continue }
+                let isMajor = index % step.divisions == 0
+                var tick = Path()
+                tick.move(to: CGPoint(x: x, y: size.height - (isMajor ? 8 : 4)))
+                tick.addLine(to: CGPoint(x: x, y: size.height - 1))
+                context.stroke(tick, with: .color(Color.secondary.opacity(isMajor ? 0.8 : 0.45)), lineWidth: 1)
+                // Pas de libellé coupé par le bord droit.
+                if isMajor, x + 40 <= size.width || index == 0 {
+                    let label = Text(TimelineMath.rulerLabel(time, step: step.major))
+                        .font(.system(size: 9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.secondary)
+                    context.draw(label, at: CGPoint(x: x + 6, y: 1), anchor: .topLeading)
+                }
+            }
+        }
+    }
+}
+
+/// Repères discrets des clics de souris, au bas de la piste des passages.
+private struct ClickMarks: View {
+    /// Instants des clics gardés, en temps de sortie.
+    let times: [Double]
+    let scale: TimelineScale
+
+    var body: some View {
+        Canvas { context, size in
+            for time in times {
+                let x = scale.x(time)
+                guard x >= 0, x <= size.width else { continue }
+                let dot = CGRect(x: x - 1.5, y: size.height - 7, width: 3, height: 3)
+                context.fill(Path(ellipseIn: dot), with: .color(Color.primary.opacity(0.5)))
+            }
+        }
+    }
+}
+
+/// Tête de lecture : un trait vertical sur toutes les pistes, coiffé d'un petit repère.
+private struct PlayheadView: View {
+    static let width: CGFloat = 9
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .frame(width: Self.width, height: 10)
+            Rectangle()
+                .frame(width: 1.5)
+        }
+        .foregroundStyle(Color(nsColor: .systemRed))
+    }
+}
