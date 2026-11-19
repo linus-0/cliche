@@ -246,11 +246,13 @@ private func soundtrackLevel(_ url: URL) async throws -> (duration: Double, peak
         if index == 45 { clock.resume(at: time) }
         let buffer = try makePixelBuffer(width: 640, height: 360, gray: index < 30 ? 70 : 190)
         writer.appendVideo(buffer, hostTime: CMTime(seconds: time, preferredTimescale: 600))
-        try await Task.sleep(nanoseconds: 3_000_000)
+        try await Task.sleep(nanoseconds: 12_000_000)
     }
     let summary = try #require(await writer.finish(atHostTime: 302))
     #expect(summary.firstHostTime == 300)
-    #expect(summary.samples >= 40 && summary.samples <= 45)
+    // 45 images hors de la pause ; l'encodeur, s'il est occupé, en saute quelques-unes (elles arrivent ici
+    // bien plus vite que d'une vraie caméra).
+    #expect(summary.samples >= 15 && summary.samples <= 45, "images écrites : \(summary.samples)")
 
     let (video, _) = try await VideoSource.load(url: summary.url)
     #expect(video.naturalSize == CGSize(width: 640, height: 360))

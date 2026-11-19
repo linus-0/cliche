@@ -301,6 +301,8 @@ enum RecordingChoice {
     case display(NSScreen)
     /// Rectangle en coordonnées globales, contenu dans cet écran.
     case area(NSScreen, CGRect)
+    /// Une fenêtre : son numéro et son cadre, en coordonnées globales.
+    case window(CGWindowID, CGRect)
     case webPage
 }
 

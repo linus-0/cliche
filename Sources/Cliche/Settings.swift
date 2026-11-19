@@ -247,6 +247,12 @@ final class AppSettings: ObservableObject {
         static let jpegQuality = "export.jpegQuality"
         static let afterCapture = "capture.after"
         static let historyLimit = "capture.historyLimit"
+        static let recordSystemAudio = "recording.systemAudio"
+        static let recordMicrophone = "recording.microphone"
+        static let recordCamera = "recording.camera"
+        static let microphoneID = "recording.microphoneID"
+        static let cameraID = "recording.cameraID"
+        static let lastRecordingArea = "recording.lastArea"
     }
 
     static let countdownChoices = [0, 3, 5, 10]
@@ -306,6 +312,34 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(historyLimit, forKey: Keys.historyLimit) }
     }
 
+    // Ce qu'on enregistre en plus de l'écran : choisi dans la barre de lancement, retenu pour la fois suivante.
+    /// Le son du Mac.
+    @Published var recordSystemAudio: Bool {
+        didSet { defaults.set(recordSystemAudio, forKey: Keys.recordSystemAudio) }
+    }
+    @Published var recordMicrophone: Bool {
+        didSet { defaults.set(recordMicrophone, forKey: Keys.recordMicrophone) }
+    }
+    @Published var recordCamera: Bool {
+        didSet { defaults.set(recordCamera, forKey: Keys.recordCamera) }
+    }
+    /// Micro et caméra choisis (nil : ceux du système).
+    @Published var microphoneID: String? {
+        didSet { defaults.set(microphoneID, forKey: Keys.microphoneID) }
+    }
+    @Published var cameraID: String? {
+        didSet { defaults.set(cameraID, forKey: Keys.cameraID) }
+    }
+    /// Dernière zone d'écran enregistrée (coordonnées globales), proposée la fois suivante.
+    @Published var lastRecordingArea: CGRect? {
+        didSet { defaults.set(lastRecordingArea.map { NSStringFromRect($0) }, forKey: Keys.lastRecordingArea) }
+    }
+
+    var recordingOptions: RecordingOptions {
+        RecordingOptions(systemAudio: recordSystemAudio, microphone: recordMicrophone, microphoneID: microphoneID,
+                         camera: recordCamera, cameraID: cameraID)
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         shortcuts = Self.loadShortcuts(defaults)
@@ -325,6 +359,13 @@ final class AppSettings: ObservableObject {
         afterCapture = AfterCapture(rawValue: defaults.string(forKey: Keys.afterCapture) ?? "") ?? .edit
         let storedLimit = defaults.object(forKey: Keys.historyLimit) as? Int ?? 30
         historyLimit = Self.historyChoices.contains(storedLimit) ? storedLimit : 30
+        recordSystemAudio = defaults.bool(forKey: Keys.recordSystemAudio)
+        recordMicrophone = defaults.bool(forKey: Keys.recordMicrophone)
+        recordCamera = defaults.bool(forKey: Keys.recordCamera)
+        microphoneID = defaults.string(forKey: Keys.microphoneID)
+        cameraID = defaults.string(forKey: Keys.cameraID)
+        let storedArea = defaults.string(forKey: Keys.lastRecordingArea).map { NSRectFromString($0) }
+        lastRecordingArea = storedArea.flatMap { $0.width >= 1 && $0.height >= 1 ? $0 : nil }
     }
 
     // MARK: Raccourcis

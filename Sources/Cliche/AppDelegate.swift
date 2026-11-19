@@ -16,10 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var unavailableHotKeys: [String] = []
 
     // Enregistrement d'écran
-    private var recorder: ScreenRecorder?
-    /// Vrai entre le choix du mode et le vrai début de l'enregistrement (compte à rebours compris).
-    private var isPreparingRecording = false
-    private var recordingOverlay: RecordingFrameOverlay?
+    /// Tout le déroulé d'un enregistrement (choix du mode, micro, caméra, pupitre) : voir `RecordingController`.
+    private lazy var recording: RecordingController = MainActor.assumeIsolated { RecordingController(host: self) }
+    /// Vrai tant qu'un enregistrement est en cours : l'icône de la barre des menus sert alors à l'arrêter.
+    private var isRecording = false
     private var statusMenu: NSMenu?
     private weak var recentRecordingsItem: NSMenuItem?
     private weak var recentCapturesItem: NSMenuItem?
@@ -65,12 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Quitter pendant un enregistrement : on termine d'abord le fichier, sinon la vidéo serait perdue.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let recorder else { return .terminateNow }
-        self.recorder = nil
-        recordingOverlay?.close()
-        recordingOverlay = nil
+        guard isRecording else { return .terminateNow }
         Task { @MainActor in
-            _ = try? await recorder.stop()
+            await self.recording.finishBeforeQuitting()
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -196,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("Quitter Cliché", #selector(quit(_:)), key: "q", modifiers: [.command]))
         statusMenu = menu
         // Pendant un enregistrement, l'icône est un bouton d'arrêt : elle retrouvera son menu à la fin.
-        if recorder == nil { statusItem?.menu = menu }
+        if !isRecording { statusItem?.menu = menu }
     }
 
     /// Élément de menu d'une action à raccourci global, avec le raccourci en vigueur.
@@ -474,136 +471,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ⌃⇧5 : ouvre le choix du mode, ou arrête l'enregistrement en cours.
     /// Comme le reste de cette classe, tout se passe sur le fil principal.
     func toggleRecording() {
-        MainActor.assumeIsolated { toggleRecordingOnMain() }
-    }
-
-    @MainActor
-    private func toggleRecordingOnMain() {
-        if recorder != nil {
-            stopRecording()
-            return
-        }
-        if RecordingPicker.isPresented {
-            RecordingPicker.dismiss()
-            return
-        }
-        guard !isPreparingRecording, !isCapturing, ensureScreenRecordingPermission() else { return }
-        isPreparingRecording = true
-        RecordingPicker.present { [weak self] choice in
-            guard let self else { return }
-            switch choice {
-            case .none:
-                self.isPreparingRecording = false
-            case .display(let screen):
-                self.countdownThenRecord(.display(screen.displayID), on: screen)
-            case .area(let screen, let rect):
-                self.countdownThenRecord(.area(displayID: screen.displayID, rect: rect), on: screen)
-            case .webPage:
-                self.locatePageThenRecord()
-            }
-        }
-    }
-
-    private func locatePageThenRecord() {
-        guard ensureAccessibilityPermission() else {
-            isPreparingRecording = false
-            return
-        }
-        WebPageCapture.locate { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(let page):
-                let center = CGPoint(x: page.viewport.midX, y: page.viewport.midY)
-                let screen = NSScreen.screens.first { $0.globalFrame.contains(center) } ?? NSScreen.screens[0]
-                self.countdownThenRecord(.window(windowID: page.windowID, frame: page.windowFrame, crop: page.viewport),
-                                         on: screen)
-            case .failure(let error):
-                self.isPreparingRecording = false
-                self.showMessage(error.title, detail: error.detail)
-            }
-        }
-    }
-
-    private func countdownThenRecord(_ target: RecordingTarget, on screen: NSScreen) {
-        MainActor.assumeIsolated {
-            RecordingCountdown.run(on: screen, seconds: AppSettings.shared.countdown) { [weak self] finished in
-                guard let self else { return }
-                guard finished else {
-                    self.isPreparingRecording = false
-                    return
-                }
-                self.beginRecording(target)
-            }
-        }
-    }
-
-    private func beginRecording(_ target: RecordingTarget) {
-        let folder: URL
-        do {
-            folder = try RecordingStore.newFolder()
-        } catch {
-            isPreparingRecording = false
-            showMessage("Impossible de créer le dossier de l'enregistrement", detail: error.localizedDescription)
-            return
-        }
-        let recorder = ScreenRecorder(target: target, folder: folder, fps: AppSettings.shared.framesPerSecond)
-        recorder.onInterruption = { [weak self] error in
-            guard let self, self.recorder === recorder else { return }
-            // Le flux s'est arrêté tout seul : on garde ce qui a été enregistré.
-            self.stopRecording()
-            self.showMessage("L'enregistrement s'est interrompu", detail: error.localizedDescription)
-        }
-        Task { @MainActor in
-            do {
-                try await recorder.start()
-                self.recorder = recorder
-                self.isPreparingRecording = false
-                if case .display = target {} else {
-                    let overlay = RecordingFrameOverlay(region: target.regionRect)
-                    overlay.show()
-                    self.recordingOverlay = overlay
-                }
-                self.showRecordingStatus(true)
-            } catch {
-                self.isPreparingRecording = false
-                try? FileManager.default.removeItem(at: folder)
-                self.showMessage("L'enregistrement n'a pas pu démarrer", detail: error.localizedDescription)
-            }
-        }
+        MainActor.assumeIsolated { recording.toggle() }
     }
 
     @objc func stopRecording() {
-        guard let recorder else { return }
-        self.recorder = nil
-        MainActor.assumeIsolated { recordingOverlay?.close() }
-        recordingOverlay = nil
-        showRecordingStatus(false)
-        Task { @MainActor in
-            do {
-                let result = try await recorder.stop()
-                self.openRecording(folder: result.folder)
-            } catch {
-                RecordingStore.removeIfEmpty(recorder.folder)
-                self.showMessage("L'enregistrement n'a pas pu être terminé", detail: error.localizedDescription)
-            }
-        }
+        MainActor.assumeIsolated { recording.stop() }
     }
 
-    /// Pendant un enregistrement, l'icône de la barre des menus devient un bouton d'arrêt.
-    private func showRecordingStatus(_ recording: Bool) {
+    /// Pendant un enregistrement, l'icône de la barre des menus devient un bouton d'arrêt, avec le temps écoulé.
+    private func showRecordingStatus(_ status: RecordingStatus?) {
+        isRecording = status != nil
         guard let statusItem, let button = statusItem.button else { return }
-        if recording {
+        if let status {
             statusItem.menu = nil
-            let image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Arrêter l'enregistrement")
+            let symbol = status.isPaused ? "pause.circle.fill" : "stop.circle.fill"
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Arrêter l'enregistrement")
             image?.isTemplate = false
-            button.image = image?.withSymbolConfiguration(.init(paletteColors: [.systemRed]))
-            button.toolTip = "Arrêter l'enregistrement (⌃⇧5)"
+            button.image = image?.withSymbolConfiguration(.init(paletteColors: [status.isPaused ? .systemOrange : .systemRed]))
+            button.imagePosition = .imageLeading
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            button.title = " " + status.clock
+            button.toolTip = status.isPaused ? "En pause — clique pour arrêter l'enregistrement (⌃⇧5)"
+                                             : "Arrêter l'enregistrement (⌃⇧5)"
             button.target = self
             button.action = #selector(stopRecording)
         } else {
             let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Cliché")
             image?.isTemplate = true
             button.image = image
+            button.title = ""
+            button.imagePosition = .imageOnly
             button.toolTip = "Cliché — captures d'écran"
             button.action = nil
             statusItem.menu = statusMenu
@@ -1009,5 +906,29 @@ enum MainMenu {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = submenu
         main.addItem(item)
+    }
+}
+
+// MARK: - Ce que l'enregistrement d'écran demande au reste de l'app
+
+extension AppDelegate: RecordingHost {
+    func recordingMayStart() -> Bool {
+        !isCapturing && ensureScreenRecordingPermission()
+    }
+
+    func recordingMayUseAccessibility() -> Bool {
+        ensureAccessibilityPermission()
+    }
+
+    func recordingFinished(folder: URL) {
+        openRecording(folder: folder)
+    }
+
+    func recordingMessage(_ title: String, detail: String) {
+        showMessage(title, detail: detail)
+    }
+
+    func recordingStatusChanged(_ status: RecordingStatus?) {
+        showRecordingStatus(status)
     }
 }

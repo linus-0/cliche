@@ -403,6 +403,21 @@ final class RecordingFrameOverlay {
         window.orderFrontRegardless()
     }
 
+    /// La zone enregistrée a bougé (fenêtre déplacée) : le cadre la suit.
+    func move(to region: CGRect) {
+        guard !region.isNull, !region.isInfinite else { return }
+        let frame = RecordingScreenSpace.cocoaRect(fromGlobal: region.standardized.integral)
+            .insetBy(dx: -Self.margin, dy: -Self.margin)
+        if frame != window.frame { window.setFrame(frame, display: true) }
+    }
+
+    /// Cadre orange pendant une pause, rouge quand ça enregistre.
+    func setPaused(_ paused: Bool) {
+        guard let border = window.contentView as? FrameBorderView, border.isPaused != paused else { return }
+        border.isPaused = paused
+        border.needsDisplay = true
+    }
+
     func close() {
         window.orderOut(nil)
         window.close()
@@ -412,6 +427,7 @@ final class RecordingFrameOverlay {
 private final class FrameBorderView: NSView {
     private let margin: CGFloat
     private let borderWidth: CGFloat
+    var isPaused = false
 
     init(frame: NSRect, margin: CGFloat, borderWidth: CGFloat) {
         self.margin = margin
@@ -434,7 +450,7 @@ private final class FrameBorderView: NSView {
         let path = NSBezierPath(roundedRect: outer, xRadius: borderWidth + 1, yRadius: borderWidth + 1)
         path.appendRect(hole)
         path.windingRule = .evenOdd
-        NSColor.systemRed.setFill()
+        (isPaused ? NSColor.systemOrange : NSColor.systemRed).setFill()
         path.fill()
     }
 }

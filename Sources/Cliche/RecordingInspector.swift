@@ -1,12 +1,13 @@
 import SwiftUI
 
-// Réglages de montage d'un enregistrement, affichés dans la colonne de droite sous trois onglets :
-// zooms (réglages généraux et zoom sélectionné), curseur de la souris, cadre.
+// Réglages de montage d'un enregistrement, affichés dans la colonne de droite sous des onglets :
+// zooms (réglages généraux et zoom sélectionné), curseur de la souris, cadre, et — si l'enregistrement
+// en a — le son et la webcam.
 
 // MARK: - Onglets
 
 enum RecordingInspectorTab: String, CaseIterable, Identifiable {
-    case zooms, cursor, frame
+    case zooms, cursor, frame, media
 
     var id: String { rawValue }
 
@@ -15,7 +16,19 @@ enum RecordingInspectorTab: String, CaseIterable, Identifiable {
         case .zooms: return "Zooms"
         case .cursor: return "Curseur"
         case .frame: return "Cadre"
+        case .media: return "Médias"
         }
+    }
+
+    /// Les onglets utiles pour un enregistrement : le dernier n'apparaît que s'il a du son ou une webcam.
+    static func available(hasSound: Bool, hasCamera: Bool) -> [RecordingInspectorTab] {
+        hasSound || hasCamera ? allCases : [.zooms, .cursor, .frame]
+    }
+
+    /// Nom du dernier onglet, selon ce que l'enregistrement contient.
+    static func mediaTitle(hasSound: Bool, hasCamera: Bool) -> String {
+        if hasSound && hasCamera { return "Médias" }
+        return hasCamera ? "Caméra" : "Son"
     }
 }
 
@@ -27,11 +40,17 @@ struct RecordingInspector: View {
     @AppStorage("inspector.recordingTab") private var storedTab = RecordingInspectorTab.zooms.rawValue
 
     var body: some View {
-        let tab = RecordingInspectorTab(rawValue: storedTab) ?? .zooms
+        let hasSound = doc.hasSoundtrack(AudioTrackKind.system) || doc.hasSoundtrack(AudioTrackKind.microphone)
+        let hasCamera = doc.camera != nil
+        let tabs = RecordingInspectorTab.available(hasSound: hasSound, hasCamera: hasCamera)
+        // L'onglet retenu peut ne pas exister pour cet enregistrement (pas de son ni de webcam).
+        let stored = RecordingInspectorTab(rawValue: storedTab) ?? .zooms
+        let tab = tabs.contains(stored) ? stored : .zooms
         VStack(spacing: 0) {
-            Picker("Réglages", selection: $storedTab) {
-                ForEach(RecordingInspectorTab.allCases) { tab in
-                    Text(tab.title).tag(tab.rawValue)
+            Picker("Réglages", selection: Binding(get: { tab.rawValue }, set: { storedTab = $0 })) {
+                ForEach(tabs) { tab in
+                    Text(tab == .media ? RecordingInspectorTab.mediaTitle(hasSound: hasSound, hasCamera: hasCamera) : tab.title)
+                        .tag(tab.rawValue)
                 }
             }
             .pickerStyle(.segmented)
@@ -45,6 +64,7 @@ struct RecordingInspector: View {
                     case .zooms: ZoomInspectorSection(state: state, doc: doc)
                     case .cursor: CursorInspectorSection(state: state)
                     case .frame: FrameInspector(doc: doc)
+                    case .media: MediaInspectorSection(doc: doc, state: state)
                     }
                 }
                 .padding(16)
@@ -103,6 +123,170 @@ private extension View {
     /// Grise un réglage qui ne sert à rien pour l'instant.
     func dimmed(_ inactive: Bool) -> some View {
         disabled(inactive).opacity(inactive ? 0.5 : 1)
+    }
+}
+
+// MARK: - Son et webcam
+
+/// Volume des bandes son et pastille de la webcam.
+struct MediaInspectorSection: View {
+    @ObservedObject var doc: EditorDocument
+    @ObservedObject var state: RecordingEditorState
+
+    @State private var undo = RecordingUndoGrouping()
+
+    var body: some View {
+        let hasMicrophone = doc.hasSoundtrack(AudioTrackKind.microphone)
+        let hasSystem = doc.hasSoundtrack(AudioTrackKind.system)
+        if hasMicrophone || hasSystem {
+            InspectorSection("Son") {
+                if hasMicrophone {
+                    VolumeRow(title: "Micro", symbol: "mic.fill", value: volume(\.microphoneVolume, key: "micro"))
+                }
+                if hasSystem {
+                    VolumeRow(title: "Son du Mac", symbol: "speaker.wave.2.fill", value: volume(\.systemVolume, key: "son-du-mac"))
+                }
+                Text("À 0 %, la bande son n'est pas dans la vidéo exportée.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if doc.camera != nil {
+            let hidden = !state.edit.camera.visible
+            InspectorSection("Caméra") {
+                SwitchRow(title: "Afficher la caméra", isOn: toggle(\.visible))
+                Group {
+                    HStack(alignment: .center) {
+                        Text("Position")
+                            .font(.callout)
+                        Spacer()
+                        CornerPicker(corner: state.edit.camera.corner) { corner in
+                            guard corner != state.edit.camera.corner else { return }
+                            state.registerUndo()
+                            state.edit.camera.corner = corner
+                        }
+                    }
+                    Picker("Forme", selection: shapeBinding) {
+                        ForEach(CameraSettings.Shape.allCases) { shape in
+                            Text(shape.title).tag(shape)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    SliderRow(title: "Taille", value: sizeBinding,
+                              range: CameraSettings.sizeRange) { RecordingUIFormat.percent($0) }
+                    SwitchRow(title: "Effet miroir", isOn: toggle(\.mirrored))
+                }
+                .dimmed(hidden)
+            }
+        }
+    }
+
+    private func volume(_ keyPath: WritableKeyPath<AudioSettings, Double>, key: String) -> Binding<Double> {
+        Binding(
+            get: { state.edit.audio[keyPath: keyPath] },
+            set: { value in
+                guard value != state.edit.audio[keyPath: keyPath] else { return }
+                undo.change(key, in: state) {
+                    state.edit.audio[keyPath: keyPath] = value
+                }
+            }
+        )
+    }
+
+    private func toggle(_ keyPath: WritableKeyPath<CameraSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { state.edit.camera[keyPath: keyPath] },
+            set: { value in
+                guard value != state.edit.camera[keyPath: keyPath] else { return }
+                state.registerUndo()
+                state.edit.camera[keyPath: keyPath] = value
+            }
+        )
+    }
+
+    private var shapeBinding: Binding<CameraSettings.Shape> {
+        Binding(
+            get: { state.edit.camera.shape },
+            set: { value in
+                guard value != state.edit.camera.shape else { return }
+                state.registerUndo()
+                state.edit.camera.shape = value
+            }
+        )
+    }
+
+    private var sizeBinding: Binding<Double> {
+        Binding(
+            get: { state.edit.camera.size },
+            set: { value in
+                guard value != state.edit.camera.size else { return }
+                undo.change("taille-camera", in: state) {
+                    state.edit.camera.size = value
+                }
+            }
+        )
+    }
+}
+
+/// Volume d'une bande son : un curseur de 0 à 150 %, et un bouton pour la couper ou la remettre.
+private struct VolumeRow: View {
+    let title: String
+    let symbol: String
+    @Binding var value: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button {
+                    value = value > 0.001 ? 0 : 1
+                } label: {
+                    Image(systemName: value > 0.001 ? symbol : "speaker.slash.fill")
+                        .frame(width: 18)
+                }
+                .buttonStyle(.borderless)
+                .help(value > 0.001 ? "Couper cette bande son" : "Remettre cette bande son")
+                Text(title)
+                Spacer()
+                Text(RecordingUIFormat.percent(value))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            Slider(value: $value, in: 0...1.5)
+                .controlSize(.small)
+        }
+    }
+}
+
+/// Choix du coin où poser la pastille de la webcam : quatre cases, disposées comme sur la vidéo.
+private struct CornerPicker: View {
+    let corner: CameraSettings.Corner
+    let onChoose: (CameraSettings.Corner) -> Void
+
+    private static let rows: [[CameraSettings.Corner]] = [[.topLeft, .topRight], [.bottomLeft, .bottomRight]]
+
+    var body: some View {
+        VStack(spacing: 3) {
+            ForEach(Self.rows, id: \.self) { row in
+                HStack(spacing: 3) {
+                    ForEach(row) { choice in
+                        Button {
+                            onChoose(choice)
+                        } label: {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(choice == corner ? Color.accentColor : Color.primary.opacity(0.14))
+                                .frame(width: 30, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .help(choice.title)
+                    }
+                }
+            }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
     }
 }
 

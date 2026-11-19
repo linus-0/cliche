@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
 import SwiftUI
 
 // Autorisations demandées par macOS, écran d'accueil et relance de l'app.
@@ -7,7 +8,7 @@ import SwiftUI
 // MARK: - Autorisations
 
 enum Permission: String, CaseIterable, Identifiable {
-    case screenRecording, accessibility
+    case screenRecording, accessibility, microphone, camera
 
     var id: String { rawValue }
 
@@ -15,6 +16,8 @@ enum Permission: String, CaseIterable, Identifiable {
         switch self {
         case .screenRecording: return "Enregistrement de l'écran"
         case .accessibility: return "Accessibilité"
+        case .microphone: return "Micro"
+        case .camera: return "Caméra"
         }
     }
 
@@ -25,15 +28,24 @@ enum Permission: String, CaseIterable, Identifiable {
             return "Indispensable : sans elle, les captures ne montrent que le fond d'écran."
         case .accessibility:
             return "Seulement pour « Capturer la page web » : sert à repérer la page dans la fenêtre du navigateur. Cliché ne lit pas le contenu du site."
+        case .microphone:
+            return "Seulement pour enregistrer ta voix pendant une vidéo de l'écran. Le micro n'est allumé que pendant l'enregistrement."
+        case .camera:
+            return "Seulement pour te filmer en pastille pendant une vidéo de l'écran. La caméra n'est allumée que si tu la choisis."
         }
     }
 
     var isRequired: Bool { self == .screenRecording }
 
+    /// Vrai si l'autorisation ne prend effet qu'après avoir quitté et relancé l'app.
+    var needsRelaunch: Bool { self == .screenRecording || self == .accessibility }
+
     var isGranted: Bool {
         switch self {
         case .screenRecording: return CGPreflightScreenCaptureAccess()
         case .accessibility: return AXIsProcessTrusted()
+        case .microphone: return MediaPermission.isGranted(.audio)
+        case .camera: return MediaPermission.isGranted(.video)
         }
     }
 
@@ -44,6 +56,8 @@ enum Permission: String, CaseIterable, Identifiable {
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         case .accessibility:
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        case .microphone: return MediaPermission.settingsURL(.audio)
+        case .camera: return MediaPermission.settingsURL(.video)
         }
     }
 
@@ -54,6 +68,13 @@ enum Permission: String, CaseIterable, Identifiable {
             _ = CGRequestScreenCaptureAccess()
         case .accessibility:
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        case .microphone, .camera:
+            let type: AVMediaType = self == .microphone ? .audio : .video
+            // Jamais demandée : la question de macOS suffit, inutile d'ouvrir les Réglages.
+            if MediaPermission.isUndetermined(type) {
+                AVCaptureDevice.requestAccess(for: type) { _ in }
+                return
+            }
         }
         if let settingsURL { NSWorkspace.shared.open(settingsURL) }
     }
@@ -126,7 +147,7 @@ struct PermissionsList: View {
                             .foregroundStyle(.secondary)
                     } else {
                         Button("Autoriser…") {
-                            model.hasRequested = true
+                            if permission.needsRelaunch { model.hasRequested = true }
                             permission.request()
                         }
                     }

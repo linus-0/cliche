@@ -26,7 +26,7 @@ enum CropMath {
     /// Rectangle obtenu en tirant la poignée `handle` de `delta` pixels, sans sortir de l'image.
     /// `keepingAspect` : un coin tiré garde les proportions du rectangle de départ.
     static func resized(_ rect: CGRect, handle: Handle, by delta: CGSize, in image: CGSize,
-                        keepingAspect: Bool = false) -> CGRect {
+                        keepingAspect: Bool = false, minimumSide: CGFloat = CropMath.minimumSide) -> CGRect {
         var minX = rect.minX
         var minY = rect.minY
         var maxX = rect.maxX
@@ -65,7 +65,8 @@ enum CropMath {
     }
 
     /// Rectangle tracé entre deux points, borné à l'image, avec la taille minimale.
-    static func traced(from a: CGPoint, to b: CGPoint, in image: CGSize) -> CGRect {
+    static func traced(from a: CGPoint, to b: CGPoint, in image: CGSize,
+                       minimumSide: CGFloat = CropMath.minimumSide) -> CGRect {
         func bounded(_ p: CGPoint) -> CGPoint {
             CGPoint(x: min(max(0, p.x), image.width), y: min(max(0, p.y), image.height))
         }
@@ -88,6 +89,33 @@ enum CropMath {
         let x = handle.movesLeft ? rect.minX : (handle.movesRight ? rect.maxX : rect.midX)
         let y = handle.movesTop ? rect.minY : (handle.movesBottom ? rect.maxY : rect.midY)
         return CGPoint(x: x, y: y)
+    }
+
+    /// Poignée sous le point `point`, à `reach` près.
+    static func handle(at point: CGPoint, on rect: CGRect, reach: CGFloat) -> Handle? {
+        Handle.allCases.first { handle in
+            let center = position(of: handle, on: rect)
+            return abs(point.x - center.x) <= reach && abs(point.y - center.y) <= reach
+        }
+    }
+
+    /// Rectangle de la taille voulue, centré comme `rect`, ramené dans les limites (et réduit s'il le faut,
+    /// en gardant ses proportions).
+    static func resizedAroundCenter(_ rect: CGRect, to size: CGSize, in bounds: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return rect }
+        let fit = min(1, bounds.width / size.width, bounds.height / size.height)
+        // `fit` garantit qu'on ne dépasse pas : arrondir au plus près ne fait pas sortir des limites (entières).
+        let width = min((size.width * fit).rounded(), bounds.width)
+        let height = min((size.height * fit).rounded(), bounds.height)
+        let placed = CGRect(x: (rect.midX - width / 2).rounded(), y: (rect.midY - height / 2).rounded(),
+                            width: width, height: height)
+        return moved(placed, by: .zero, in: bounds)
+    }
+
+    /// Rectangle aux proportions `ratio` (largeur / hauteur), de même largeur si possible, centré comme `rect`.
+    static func withAspect(_ rect: CGRect, ratio: CGFloat, in bounds: CGSize) -> CGRect {
+        guard ratio > 0 else { return rect }
+        return resizedAroundCenter(rect, to: CGSize(width: rect.width, height: rect.width / ratio), in: bounds)
     }
 }
 
