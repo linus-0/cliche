@@ -12,6 +12,12 @@ struct EditorView: View {
     var onCancelExport: () -> Void = {}
     /// Lecture d'un enregistrement d'écran (nil pour une image ou une vidéo importée).
     var player: RecordingPlayerController?
+    var onCopyText: () -> Void = {}
+    var onShare: () -> Void = {}
+    /// Fichier de l'image finale, fabriqué au moment où on commence à la glisser hors de la fenêtre.
+    var dragFile: () -> URL? = { nil }
+    /// Images ou vidéos déposées sur la fenêtre.
+    var onOpenFiles: ([URL]) -> Void = { _ in }
 
     /// Hauteur de la ligne de temps d'un enregistrement.
     static let recordingTimelineHeight: CGFloat = 158
@@ -34,6 +40,24 @@ struct EditorView: View {
             if let progress = doc.exportProgress {
                 ExportProgressView(progress: progress, onCancel: onCancelExport)
             }
+        }
+        // Une image ou une vidéo déposée sur la fenêtre s'ouvre dans un nouvel éditeur.
+        .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
+            let group = DispatchGroup()
+            var urls: [URL] = []
+            for provider in providers {
+                group.enter()
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    DispatchQueue.main.async {
+                        if let url { urls.append(url) }
+                        group.leave()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                if !urls.isEmpty { onOpenFiles(urls) }
+            }
+            return !providers.isEmpty
         }
     }
 }
@@ -68,7 +92,7 @@ extension EditorView {
     /// Image ou vidéo importée : outils de dessin, zone de dessin, barre de lecture.
     private var classicBody: some View {
         VStack(spacing: 0) {
-            TopBar(doc: doc, onCopy: onCopy, onSave: onSave)
+            TopBar(doc: doc, onCopy: onCopy, onSave: onSave, onCopyText: onCopyText, onShare: onShare, dragFile: dragFile)
                 .disabled(doc.isCropping)
                 .zIndex(1)
             Divider()
@@ -103,7 +127,7 @@ extension EditorView {
     /// Enregistrement d'écran : lecture du résultat, ligne de temps, réglages des zooms et du curseur.
     private func recordingBody(state: RecordingEditorState, player: RecordingPlayerController) -> some View {
         VStack(spacing: 0) {
-            RecordingTopBar(doc: doc, state: state, onCopy: onCopy, onSave: onSave)
+            RecordingTopBar(doc: doc, state: state, onCopy: onCopy, onSave: onSave, onShare: onShare)
                 .disabled(doc.isCropping)
                 .zIndex(1)
             Divider()
@@ -137,12 +161,17 @@ struct RecordingTopBar: View {
     @ObservedObject var state: RecordingEditorState
     let onCopy: () -> Void
     let onSave: () -> Void
+    var onShare: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 14) {
             Label("Enregistrement d'écran", systemImage: "record.circle")
                 .font(.callout.weight(.medium))
             Spacer(minLength: 8)
+            Button(action: onShare) { Image(systemName: "square.and.arrow.up") }
+                .buttonStyle(.borderless)
+                .help("Exporter la vidéo et la partager (AirDrop, Mail, Messages…)")
+                .disabled(doc.exportProgress != nil)
             Button(action: onSave) { Label("Enregistrer…", systemImage: "square.and.arrow.down") }
                 .help("Enregistrer en MP4 ou en GIF (⌘S)")
                 .disabled(doc.exportProgress != nil)
@@ -279,6 +308,9 @@ struct TopBar: View {
     @ObservedObject var doc: EditorDocument
     let onCopy: () -> Void
     let onSave: () -> Void
+    var onCopyText: () -> Void = {}
+    var onShare: () -> Void = {}
+    var dragFile: () -> URL? = { nil }
 
     var body: some View {
         // Les réglages affichés sont ceux qui servent : à l'annotation sélectionnée, sinon à l'outil en main.
@@ -326,6 +358,27 @@ struct TopBar: View {
                 .disabled(!doc.canRedo)
                 .help("Rétablir (⇧⌘Z)")
             Divider().frame(height: 22)
+            Button(action: onCopyText) { Image(systemName: "text.viewfinder") }
+                .buttonStyle(.borderless)
+                .help("Copier le texte lu dans la capture (⇧⌘C)")
+                .disabled(doc.exportProgress != nil)
+            Button(action: onShare) { Image(systemName: "square.and.arrow.up") }
+                .buttonStyle(.borderless)
+                .help("Partager (AirDrop, Mail, Messages…)")
+                .disabled(doc.exportProgress != nil)
+            if doc.video == nil {
+                // Pastille à glisser hors de la fenêtre : l'image finale se dépose dans Slack, Mail, le Finder…
+                Label("Glisser", systemImage: "hand.draw")
+                    .font(.callout)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .contentShape(Capsule())
+                    .onDrag {
+                        dragFile().flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider()
+                    }
+                    .help("Glisse cette pastille vers une autre app (Slack, Mail, le Finder…) pour y déposer l'image finale")
+            }
             Button(action: onSave) { Label("Enregistrer…", systemImage: "square.and.arrow.down") }
                 .help("Enregistrer sous… (⌘S)")
                 .disabled(doc.exportProgress != nil)
@@ -410,7 +463,7 @@ struct ToolStrip: View {
     private let groups: [[Tool]] = [
         [.select],
         [.rectangle, .roundedRect, .ellipse, .arrow, .text],
-        [.focus, .blur, .pixelate],
+        [.focus, .blur, .pixelate, .redact],
         [.step, .pen, .highlighter]
     ]
 
@@ -720,7 +773,7 @@ struct FrameInspector: View {
                 let longSide = max(layout.size.width, layout.size.height)
                 let shortSide = min(layout.size.width, layout.size.height)
                 let k = min(1, 3840 / longSide, 2160 / shortSide)
-                Text("Vidéo exportée : \(Int(layout.size.width * k / 2) * 2) × \(Int(layout.size.height * k / 2) * 2) px")
+                Text("Vidéo exportée : jusqu'à \(Int(layout.size.width * k / 2) * 2) × \(Int(layout.size.height * k / 2) * 2) px")
                 if let state = doc.recording {
                     RecordingDurationLabel(state: state)
                 } else {

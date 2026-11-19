@@ -24,7 +24,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private enum Drag {
         case none
         case creating(id: UUID, start: CGPoint)
-        case moving(id: UUID, last: CGPoint, moved: Bool)
+        /// `isCopy` : on déplace une copie faite par ⌥-glisser ; sans mouvement, elle est retirée.
+        case moving(id: UUID, last: CGPoint, moved: Bool, isCopy: Bool)
         case placing(id: UUID, last: CGPoint)
         case resizing(id: UUID, handle: Int, anchor: CGPoint)
     }
@@ -456,8 +457,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if doc.tool == .select {
             if let hit = doc.hitTest(p, tolerance: tolerance) {
                 doc.selectedID = hit.id
-                doc.pushUndo()
-                drag = .moving(id: hit.id, last: p, moved: false)
+                if event.modifierFlags.contains(.option), let copy = doc.duplicateSelected(offset: 0) {
+                    // ⌥-glisser : c'est une copie qu'on déplace, l'original reste en place.
+                    drag = .moving(id: copy, last: p, moved: false, isCopy: true)
+                } else {
+                    doc.pushUndo()
+                    drag = .moving(id: hit.id, last: p, moved: false, isCopy: false)
+                }
             } else {
                 doc.selectedID = nil
             }
@@ -468,7 +474,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if let selected = doc.selected,
            Renderer.hits(selected, p, tolerance: tolerance, scale: doc.pixelScale, interior: false) {
             doc.pushUndo()
-            drag = .moving(id: selected.id, last: p, moved: false)
+            drag = .moving(id: selected.id, last: p, moved: false, isCopy: false)
             return
         }
 
@@ -525,11 +531,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     a.rect = shift ? Self.squareRect(from: start, to: p) : CGRect(from: start, to: p)
                 }
             }
-        case let .moving(id, last, _):
+        case let .moving(id, last, _, isCopy):
             let dx = p.x - last.x
             let dy = p.y - last.y
             doc.update(id) { $0.translate(dx: dx, dy: dy) }
-            drag = .moving(id: id, last: p, moved: true)
+            drag = .moving(id: id, last: p, moved: true, isCopy: isCopy)
         case let .placing(id, last):
             let dx = p.x - last.x
             let dy = p.y - last.y
@@ -553,8 +559,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 doc.remove(id)
                 doc.discardLastUndo()
             }
-        case let .moving(_, _, moved):
-            if !moved { doc.discardLastUndo() }
+        case let .moving(id, _, moved, isCopy):
+            if !moved {
+                // Simple clic : rien n'a changé. Une copie restée sur son original n'a pas lieu d'être.
+                if isCopy { doc.remove(id) }
+                doc.discardLastUndo()
+            }
         default:
             break
         }
@@ -657,6 +667,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         field.delegate = self
         field.cell?.wraps = false
         field.cell?.isScrollable = true
+        field.maximumNumberOfLines = 0 // plusieurs lignes : ⌥↩ ou ⇧↩ va à la ligne
         styleTextField(field, for: a)
         addSubview(field)
         textField = field
@@ -683,9 +694,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         guard let field = textField, let id = editingID, let a = doc.annotation(id) else { return }
         let layout = Renderer.textLayout(a, s: doc.pixelScale)
         let origin = viewPoint(CGPoint(x: layout.box.minX + layout.inset.width, y: layout.box.minY + layout.inset.height))
-        field.sizeToFit()
-        let width = max(field.frame.width + 16, 60)
-        field.frame = CGRect(x: origin.x - 2, y: origin.y - 1, width: width, height: field.frame.height)
+        // Même mesure que le dessin final : le champ grandit avec le texte, en largeur et en nombre de lignes.
+        let textWidth = (layout.box.width - layout.inset.width * 2) * displayScale
+        let textHeight = (layout.box.height - layout.inset.height * 2) * displayScale
+        field.frame = CGRect(x: origin.x - 2, y: origin.y - 1,
+                             width: max(textWidth + 24, 60), height: max(textHeight + 4, 14))
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -700,6 +713,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)),
+           NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+            // ⇧↩ : aller à la ligne (⌥↩ le fait déjà de lui-même).
+            textView.insertNewlineIgnoringFieldEditor(nil)
+            return true
+        }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) ||
             commandSelector == #selector(NSResponder.insertNewline(_:)) {
             endEditing()

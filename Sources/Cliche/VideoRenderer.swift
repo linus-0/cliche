@@ -237,10 +237,11 @@ enum VideoRenderer {
     static func export(_ doc: EditorDocument,
                        to url: URL,
                        codec: VideoCodec,
+                       size: VideoExportSize = .maximum,
                        progress: @escaping (Double) -> Void,
                        completion: @escaping (Error?) -> Void) -> AVAssetExportSession? {
         do {
-            let (composition, videoComposition) = try makeComposition(doc, maxSize: exportMaxSize)
+            let (composition, videoComposition) = try makeComposition(doc, maxSize: size.maxSize)
             guard let session = AVAssetExportSession(asset: composition, presetName: codec.preset) else {
                 throw VideoError.exportFailed("format non pris en charge sur ce Mac")
             }

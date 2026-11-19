@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -13,6 +14,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private var player: RecordingPlayerController?
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
+    private var historyObserver: AnyCancellable?
+    /// Fichiers déposés sur la fenêtre : ils s'ouvrent chacun dans un nouvel éditeur.
+    var onOpenFiles: (([URL]) -> Void)?
 
     init(document: EditorDocument) {
         self.doc = document
@@ -41,12 +45,22 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             installKeyMonitor(state: state)
             installTimelineScrollMonitor(state: state)
         }
-        let root = EditorView(doc: document,
+        // Une capture gardée dans l'historique y est mise à jour peu après chaque changement.
+        if document.historyID != nil, document.video == nil {
+            historyObserver = document.objectWillChange
+                .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in self?.saveToHistory(withThumbnail: false) }
+        }
+        var root = EditorView(doc: document,
                               onCopy: { [weak self] in self?.copyImage() },
                               onSave: { [weak self] in self?.saveAs() },
                               onPreview: { [weak self] in self?.showPreview() },
                               onCancelExport: { [weak self] in self?.cancelExport() },
                               player: player)
+        root.onCopyText = { [weak self] in self?.clicheCopyText(nil) }
+        root.onShare = { [weak self] in self?.clicheShare(nil) }
+        root.dragFile = { [weak self] in self?.temporaryImageFile() }
+        root.onOpenFiles = { [weak self] urls in self?.onOpenFiles?(urls) }
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -89,8 +103,18 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         keyMonitor = nil
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         scrollMonitor = nil
+        historyObserver = nil
+        saveToHistory(withThumbnail: true)
         doc.saveRecordingEdit()
         onClose?(self)
+    }
+
+    /// Garde la capture dans l'historique telle qu'elle est (annotations, recadrage, cadre).
+    /// `withThumbnail` : refait aussi la vignette, à partir de l'image finale.
+    func saveToHistory(withThumbnail: Bool) {
+        guard let id = doc.historyID, doc.video == nil else { return }
+        let thumbnail = withThumbnail ? doc.renderComposite(opaque: false) : nil
+        CaptureHistory.shared.save(doc.captureState(), thumbnail: thumbnail, for: id)
     }
 
     /// Raccourcis de l'éditeur d'enregistrement : Espace (lecture), C (couper), Suppr, flèches (image par image).
@@ -212,6 +236,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             menuItem.state = current && doc.recording == nil ? .on : .off
             return doc.recording == nil && !doc.isCropping
         case #selector(clicheCrop(_:)): return !doc.isCropping && doc.exportProgress == nil
+        case #selector(clicheCopyText(_:)): return doc.exportProgress == nil
+        case #selector(clicheShare(_:)): return doc.exportProgress == nil && !doc.isCropping
+        case #selector(clicheDuplicate(_:)), #selector(clicheBringForward(_:)), #selector(clicheSendBackward(_:)),
+             #selector(clicheBringToFront(_:)), #selector(clicheSendToBack(_:)):
+            return doc.selected != nil && !doc.isCropping
         default: return true
         }
     }
@@ -223,21 +252,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             copyVideo()
             return
         }
-        guard let image = doc.renderComposite(opaque: false),
-              let png = ImageExport.data(for: image, type: .png, pixelScale: doc.pixelScale) else {
+        guard let rendered = doc.renderExport(opaque: false, size: AppSettings.shared.copyImageSize),
+              ImageExport.copy(rendered.image, pixelScale: rendered.pixelScale) else {
             NSSound.beep()
             return
         }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.declareTypes([.png, .tiff], owner: nil)
-        pasteboard.setData(png, forType: .png)
-        let rep = NSBitmapImageRep(cgImage: image)
-        rep.size = NSSize(width: CGFloat(image.width) / doc.pixelScale, height: CGFloat(image.height) / doc.pixelScale)
-        if let tiff = rep.tiffRepresentation {
-            pasteboard.setData(tiff, forType: .tiff)
-        }
-
         if AppSettings.shared.closeAfterCopy {
             NSSound(named: NSSound.Name("Pop"))?.play()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
@@ -260,7 +279,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let panel = NSSavePanel()
         let accessory = FormatAccessory(panel: panel,
                                         choices: choices,
-                                        defaultsKey: isVideo ? "export.videoFormat" : "export.format")
+                                        defaultsKey: isVideo ? "export.videoFormat" : "export.format",
+                                        sizes: isVideo ? VideoExportSize.allCases.map(\.title) : ImageExportSize.allCases.map(\.title),
+                                        sizeDefaultsKey: isVideo ? "export.videoSize" : "export.imageSize")
         let first = accessory.choice
         panel.allowedContentTypes = [first.type]
         panel.nameFieldStringValue = "\(Self.defaultFileName()).\(first.fileExtension)"
@@ -269,44 +290,132 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         panel.accessoryView = accessory.view
         panel.beginSheetModal(for: window) { [weak self] response in
             let chosen = accessory.choice // garde l'accessoire en vie jusqu'ici
+            let sizeIndex = accessory.sizeIndex
             guard response == .OK, let url = panel.url, let self else { return }
             if isVideo, chosen.type == .gif {
                 self.confirmLongGIF { self.exportGIF(to: url) }
             } else if isVideo {
-                self.exportVideo(to: url, codec: chosen.codec ?? .h264) { error in
+                let size = VideoExportSize.allCases.indices.contains(sizeIndex) ? VideoExportSize.allCases[sizeIndex] : .maximum
+                self.exportVideo(to: url, codec: chosen.codec ?? .h264, size: size) { error in
                     if let error {
                         self.reportExportFailure(error)
                     } else {
-                        self.doc.showToast("Enregistré : \(url.lastPathComponent)")
+                        self.doc.showToast("Enregistré : \(url.lastPathComponent)\(ImageExport.sizeSuffix(of: url))")
                     }
                 }
             } else {
-                self.write(to: url, type: chosen.type)
+                let size = ImageExportSize.allCases.indices.contains(sizeIndex) ? ImageExportSize.allCases[sizeIndex] : .full
+                self.write(to: url, type: chosen.type, size: size)
             }
         }
     }
 
-    private func write(to url: URL, type: UTType) {
-        guard let image = doc.renderComposite(opaque: type == .jpeg),
-              let data = ImageExport.data(for: image, type: type, pixelScale: doc.pixelScale) else {
+    private func write(to url: URL, type: UTType, size: ImageExportSize) {
+        guard let rendered = doc.renderExport(opaque: type == .jpeg, size: size),
+              let data = ImageExport.data(for: rendered.image, type: type, pixelScale: rendered.pixelScale) else {
             NSSound.beep()
             return
         }
         do {
             try data.write(to: url, options: .atomic)
-            doc.showToast("Enregistré : \(url.lastPathComponent)")
+            doc.showToast("Enregistré : \(url.lastPathComponent)\(ImageExport.sizeSuffix(of: url))")
         } catch {
             showError(error)
         }
     }
 
+    // MARK: - Texte, partage, glisser-déposer
+
+    /// Copie le texte lu dans la capture (reconnaissance de texte de macOS).
+    @objc func clicheCopyText(_ sender: Any?) {
+        let image = doc.image
+        doc.showToast("Lecture du texte…", kind: .info)
+        Task { @MainActor [weak self] in
+            do {
+                let text = try await TextRecognition.text(in: image)
+                guard let self else { return }
+                guard !text.isEmpty else {
+                    self.doc.showToast("Aucun texte trouvé dans la capture", kind: .info)
+                    return
+                }
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                let lines = text.split(separator: "\n").count
+                self.doc.showToast(lines == 1 ? "Texte copié (1 ligne)" : "Texte copié (\(lines) lignes)")
+            } catch {
+                self?.doc.showToast("La lecture du texte a échoué", kind: .warning)
+            }
+        }
+    }
+
+    /// Image finale écrite dans un fichier temporaire, pour la partager ou la glisser vers une autre app.
+    func temporaryImageFile() -> URL? {
+        guard doc.video == nil,
+              let rendered = doc.renderExport(opaque: false, size: AppSettings.shared.copyImageSize),
+              let data = ImageExport.data(for: rendered.image, type: .png, pixelScale: rendered.pixelScale) else { return nil }
+        let folder = TemporaryFiles.clipboard
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("\(Self.defaultFileName()).png")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// Menu Partager de macOS (AirDrop, Mail, Messages…), pour l'image ou la vidéo finale.
+    @objc func clicheShare(_ sender: Any?) {
+        guard doc.exportProgress == nil else { return }
+        if doc.video == nil {
+            guard let url = temporaryImageFile() else {
+                NSSound.beep()
+                return
+            }
+            showSharePicker(for: url)
+            return
+        }
+        // Une vidéo doit d'abord être exportée.
+        let folder = TemporaryFiles.clipboard
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("\(Self.defaultFileName()).mp4")
+        exportVideo(to: url, codec: .h264, size: AppSettings.shared.copyVideoSize) { [weak self] error in
+            if let error {
+                self?.reportExportFailure(error)
+            } else {
+                self?.showSharePicker(for: url)
+            }
+        }
+    }
+
+    private func showSharePicker(for url: URL) {
+        guard let content = window?.contentView else { return }
+        // Ancré en haut à droite de la fenêtre, là où se trouvent les boutons d'export.
+        let top = content.isFlipped ? content.bounds.minY + 44 : content.bounds.maxY - 44
+        let anchor = NSRect(x: content.bounds.maxX - 180, y: top, width: 1, height: 1)
+        NSSharingServicePicker(items: [url]).show(relativeTo: anchor, of: content, preferredEdge: .minY)
+    }
+
+    // MARK: - Annotations (menu Édition)
+
+    @objc func clicheDuplicate(_ sender: Any?) {
+        doc.duplicateSelected()
+    }
+
+    @objc func clicheBringForward(_ sender: Any?) { doc.moveSelected(.forward) }
+    @objc func clicheSendBackward(_ sender: Any?) { doc.moveSelected(.backward) }
+    @objc func clicheBringToFront(_ sender: Any?) { doc.moveSelected(.front) }
+    @objc func clicheSendToBack(_ sender: Any?) { doc.moveSelected(.back) }
+
     // MARK: - Vidéo
 
-    private func exportVideo(to url: URL, codec: VideoCodec, completion: @escaping (Error?) -> Void) {
+    private func exportVideo(to url: URL, codec: VideoCodec, size: VideoExportSize,
+                             completion: @escaping (Error?) -> Void) {
         guard doc.exportProgress == nil else { return }
         player?.stop()
         doc.exportProgress = 0
-        let session = VideoRenderer.export(doc, to: url, codec: codec, progress: { [weak self] value in
+        let session = VideoRenderer.export(doc, to: url, codec: codec, size: size, progress: { [weak self] value in
             self?.doc.exportProgress = value
         }, completion: { [weak self] error in
             self?.cancelCurrentExport = nil
@@ -385,7 +494,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         TemporaryFiles.removeFiles(in: folder, olderThan: 60)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("\(Self.defaultFileName()).mp4")
-        exportVideo(to: url, codec: .h264) { [weak self] error in
+        exportVideo(to: url, codec: .h264, size: AppSettings.shared.copyVideoSize) { [weak self] error in
             guard let self else { return }
             if let error {
                 self.reportExportFailure(error)
@@ -398,7 +507,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                 NSSound(named: NSSound.Name("Pop"))?.play()
                 self.window?.close()
             } else {
-                self.doc.showToast("Vidéo copiée : colle-la où tu veux")
+                self.doc.showToast("Vidéo copiée\(ImageExport.sizeSuffix(of: url)) : colle-la où tu veux")
             }
         }
     }
@@ -448,7 +557,8 @@ struct ExportChoice {
 enum ImageExport {
     /// Encode l'image avec la bonne résolution (144 dpi pour du Retina) afin qu'elle
     /// s'affiche à la bonne taille une fois collée ou ouverte.
-    static func data(for image: CGImage, type: UTType, pixelScale: CGFloat) -> Data? {
+    static func data(for image: CGImage, type: UTType, pixelScale: CGFloat,
+                     jpegQuality: Double = AppSettings.shared.jpegQuality) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil) else {
             return nil
@@ -458,28 +568,65 @@ enum ImageExport {
             kCGImagePropertyDPIHeight: 72 * pixelScale
         ]
         if type == .jpeg {
-            properties[kCGImageDestinationLossyCompressionQuality] = 0.92
+            properties[kCGImageDestinationLossyCompressionQuality] = min(max(jpegQuality, 0.1), 1)
         }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
     }
+
+    /// Met l'image dans le presse-papiers (PNG, et TIFF pour les apps qui ne lisent que lui).
+    @discardableResult
+    static func copy(_ image: CGImage, pixelScale: CGFloat, to pasteboard: NSPasteboard = .general) -> Bool {
+        guard let png = data(for: image, type: .png, pixelScale: pixelScale) else { return false }
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.png, .tiff], owner: nil)
+        pasteboard.setData(png, forType: .png)
+        let rep = NSBitmapImageRep(cgImage: image)
+        rep.size = NSSize(width: CGFloat(image.width) / pixelScale, height: CGFloat(image.height) / pixelScale)
+        if let tiff = rep.tiffRepresentation {
+            pasteboard.setData(tiff, forType: .tiff)
+        }
+        return true
+    }
+
+    /// « 840 Ko », « 12,4 Mo ».
+    static func sizeText(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    /// « (12,4 Mo) » précédé d'une espace, pour compléter une notification ; vide si le fichier est illisible.
+    static func sizeSuffix(of url: URL) -> String {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else { return "" }
+        return " (\(sizeText(Int64(size))))"
+    }
 }
 
-/// Menu « Format » ajouté au panneau Enregistrer.
+/// Menus « Format » et « Taille » ajoutés au panneau Enregistrer.
 @MainActor
 final class FormatAccessory: NSObject {
     let view: NSView
     private let popup: NSPopUpButton
+    private let sizePopup: NSPopUpButton
     private let choices: [ExportChoice]
     private let defaultsKey: String
+    private let sizeDefaultsKey: String
     private weak var panel: NSSavePanel?
 
     var choice: ExportChoice {
         choices[max(0, min(choices.count - 1, popup.indexOfSelectedItem))]
     }
 
-    init(panel: NSSavePanel, choices: [ExportChoice], defaultsKey: String) {
+    /// Rang de la taille choisie dans la liste `sizes`.
+    var sizeIndex: Int {
+        max(0, sizePopup.indexOfSelectedItem)
+    }
+
+    /// - Parameters:
+    ///   - sizes: titres des tailles proposées (images : pleine définition, 1×, web ; vidéos : maximale, 1080p, 720p).
+    init(panel: NSSavePanel, choices: [ExportChoice], defaultsKey: String, sizes: [String], sizeDefaultsKey: String) {
         let button = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26), pullsDown: false)
         button.autoenablesItems = false
         button.addItems(withTitles: choices.map { choice in
@@ -494,22 +641,44 @@ final class FormatAccessory: NSObject {
         let usable = choices.indices.contains(stored) && choices[stored].unavailable == nil
         button.selectItem(at: usable ? stored : available)
 
+        let sizeButton = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26), pullsDown: false)
+        sizeButton.addItems(withTitles: sizes)
+        let storedSize = UserDefaults.standard.integer(forKey: sizeDefaultsKey)
+        sizeButton.selectItem(at: sizes.indices.contains(storedSize) ? storedSize : 0)
+
         let label = NSTextField(labelWithString: "Format :")
         label.sizeToFit()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 48))
-        label.frame.origin = NSPoint(x: 24, y: 16)
-        button.frame.origin = NSPoint(x: label.frame.maxX + 8, y: 11)
+        let sizeLabel = NSTextField(labelWithString: "Taille :")
+        sizeLabel.sizeToFit()
+        let column = max(label.frame.width, sizeLabel.frame.width)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 82))
+        label.frame.origin = NSPoint(x: 24 + column - label.frame.width, y: 50)
+        button.frame.origin = NSPoint(x: 24 + column + 8, y: 45)
+        sizeLabel.frame.origin = NSPoint(x: 24 + column - sizeLabel.frame.width, y: 16)
+        sizeButton.frame.origin = NSPoint(x: 24 + column + 8, y: 11)
         container.addSubview(label)
         container.addSubview(button)
+        container.addSubview(sizeLabel)
+        container.addSubview(sizeButton)
 
         self.panel = panel
         self.popup = button
+        self.sizePopup = sizeButton
         self.view = container
         self.choices = choices
         self.defaultsKey = defaultsKey
+        self.sizeDefaultsKey = sizeDefaultsKey
         super.init()
         button.target = self
         button.action = #selector(formatChanged(_:))
+        sizeButton.target = self
+        sizeButton.action = #selector(sizeChanged(_:))
+        // Un GIF a sa propre taille (1000 px au plus) : le menu Taille ne s'y applique pas.
+        sizeButton.isEnabled = choice.type != .gif
+    }
+
+    @objc private func sizeChanged(_ sender: Any?) {
+        UserDefaults.standard.set(sizePopup.indexOfSelectedItem, forKey: sizeDefaultsKey)
     }
 
     @objc private func formatChanged(_ sender: Any?) {
@@ -519,5 +688,6 @@ final class FormatAccessory: NSObject {
         panel.allowedContentTypes = [chosen.type]
         let base = (panel.nameFieldStringValue as NSString).deletingPathExtension
         panel.nameFieldStringValue = "\(base).\(chosen.fileExtension)"
+        sizePopup.isEnabled = chosen.type != .gif
     }
 }

@@ -218,9 +218,22 @@ enum Renderer {
             drawStep(a, s: s, in: ctx)
         case .pen, .highlighter:
             drawFreehand(a, s: s, in: ctx)
+        case .redact:
+            drawRedaction(a, s: s, in: ctx)
         case .select, .focus, .blur, .pixelate:
             break
         }
+    }
+
+    /// Cache opaque : un aplat sans transparence ni ombre, pour qu'il ne reste rien de ce qui est dessous.
+    static func drawRedaction(_ a: Annotation, s: CGFloat, in ctx: CGContext) {
+        let r = a.rect.standardized
+        guard r.width > 0, r.height > 0 else { return }
+        ctx.saveGState()
+        ctx.addPath(roundedRectPath(r, radius: 3 * s))
+        ctx.setFillColor(RGBA.redaction.cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
     }
 
     static func applySoftShadow(_ ctx: CGContext, s: CGFloat) {
@@ -474,12 +487,12 @@ enum Renderer {
             return c.distance(to: p) <= Metrics.stepDiameter(a.size) * s / 2 + tol
         case .text:
             return textLayout(a, s: s).box.insetBy(dx: -tol, dy: -tol).contains(p)
-        case .rectangle, .roundedRect, .ellipse, .focus, .blur, .pixelate:
+        case .rectangle, .roundedRect, .ellipse, .focus, .blur, .pixelate, .redact:
             let r = a.rect.standardized
-            let lw = a.kind.isRegion ? 0 : Metrics.lineWidth(a.size) * s
+            let lw = a.kind.isRegion || a.kind == .redact ? 0 : Metrics.lineWidth(a.size) * s
             let margin = tol + lw / 2
             guard r.insetBy(dx: -margin, dy: -margin).contains(p) else { return false }
-            if interior || (a.filled && !a.kind.isRegion) { return true }
+            if interior || a.kind == .redact || (a.filled && !a.kind.isRegion) { return true }
             let inner = r.insetBy(dx: margin, dy: margin)
             return inner.isNull || !inner.contains(p)
         }

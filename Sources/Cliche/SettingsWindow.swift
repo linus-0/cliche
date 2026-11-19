@@ -14,6 +14,8 @@ struct SettingsView: View {
                 .tabItem { Label("Général", systemImage: "gearshape") }
             ShortcutSettingsTab(settings: settings)
                 .tabItem { Label("Raccourcis", systemImage: "keyboard") }
+            ExportSettingsTab(settings: settings)
+                .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             RecordingSettingsTab(settings: settings)
                 .tabItem { Label("Enregistrement", systemImage: "record.circle") }
             PermissionSettingsTab()
@@ -41,8 +43,24 @@ private struct GeneralSettingsTab: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Section("Après une copie") {
-                Toggle("Fermer la fenêtre de l'éditeur", isOn: $settings.closeAfterCopy)
+            Section("Captures") {
+                Picker("Après une capture", selection: $settings.afterCapture) {
+                    ForEach(AfterCapture.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                if settings.afterCapture == .copy {
+                    Text("La capture reçoit le dernier cadre utilisé et part dans le presse-papiers. Une petite fenêtre permet de l'ouvrir quand même pour l'annoter.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Toggle("Fermer l'éditeur après une copie", isOn: $settings.closeAfterCopy)
+                Picker("Historique", selection: $settings.historyLimit) {
+                    ForEach(AppSettings.historyChoices, id: \.self) { count in
+                        Text(count == 0 ? "Ne rien garder" : "Garder les \(count) dernières captures").tag(count)
+                    }
+                }
             }
             Section("Mises à jour") {
                 if UpdateChecker.isConfigured {
@@ -79,6 +97,47 @@ private struct GeneralSettingsTab: View {
                 launchesAtLogin = service.status == .enabled
             }
         )
+    }
+}
+
+// MARK: - Export
+
+private struct ExportSettingsTab: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Images copiées", selection: $settings.copyImageSize) {
+                    ForEach(ImageExportSize.allCases) { size in
+                        Text(size.title).tag(size)
+                    }
+                }
+                Picker("Vidéos copiées", selection: $settings.copyVideoSize) {
+                    ForEach(VideoExportSize.allCases) { size in
+                        Text(size.title).tag(size)
+                    }
+                }
+            } header: {
+                Text("Copier (⌘C), glisser, partager")
+            } footer: {
+                Text("« Enregistrer… » propose son propre choix de taille à chaque fois.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("JPEG") {
+                LabeledContent("Qualité") {
+                    HStack(spacing: 10) {
+                        Slider(value: $settings.jpegQuality, in: 0.5...1)
+                            .frame(width: 200)
+                        Text("\(Int((settings.jpegQuality * 100).rounded())) %")
+                            .monospacedDigit()
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

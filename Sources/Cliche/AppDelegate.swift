@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Réglages, accueil, enregistrements, aide.
     private let windows = AppWindows()
     private let library = RecordingLibrary()
+    private let libraryTab = LibraryTabSelection()
     private var settingsObserver: AnyCancellable?
     private var isCapturing = false
     /// Raccourcis globaux que macOS a refusé d'enregistrer (ex. « ⌃⇧2 »).
@@ -21,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var recordingOverlay: RecordingFrameOverlay?
     private var statusMenu: NSMenu?
     private weak var recentRecordingsItem: NSMenuItem?
+    private weak var recentCapturesItem: NSMenuItem?
     /// Coin haut gauche du prochain éditeur ouvert en cascade.
     private var cascadePoint = NSPoint.zero
 
@@ -53,6 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.async { self.showWelcomeIfNeeded() }
         recoverInterruptedRecordings()
         UpdateChecker.checkAtLaunchIfNeeded()
+    }
+
+    /// Avant de quitter : les captures ouvertes sont gardées dans l'historique telles qu'elles sont.
+    func applicationWillTerminate(_ notification: Notification) {
+        for editor in editors { editor.saveToHistory(withThumbnail: true) }
+        CaptureHistory.shared.flush()
     }
 
     /// Quitter pendant un enregistrement : on termine d'abord le fichier, sinon la vidéo serait perdue.
@@ -147,6 +155,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(actionItem(.captureWindow, #selector(captureWindow(_:))))
         menu.addItem(actionItem(.captureScreen, #selector(captureScreen(_:))))
         menu.addItem(actionItem(.captureWebPage, #selector(captureWebPage(_:))))
+        let timer = NSMenuItem(title: "Retardateur", action: nil, keyEquivalent: "")
+        timer.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
+        timer.toolTip = "Pour capturer un menu ouvert ou un survol : prépare l'écran pendant le compte à rebours, puis recadre dans l'éditeur."
+        let timerMenu = NSMenu()
+        for seconds in [3, 5, 10] {
+            let item = NSMenuItem(title: "Écran entier dans \(seconds) secondes", action: #selector(captureScreenDelayed(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = seconds
+            timerMenu.addItem(item)
+        }
+        timer.submenu = timerMenu
+        menu.addItem(timer)
+        let captures = NSMenuItem(title: "Captures récentes", action: nil, keyEquivalent: "")
+        captures.image = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: nil)
+        captures.submenu = NSMenu()
+        menu.addItem(captures)
+        recentCapturesItem = captures
         menu.addItem(.separator())
         menu.addItem(actionItem(.record, #selector(recordScreen(_:)), title: "Enregistrer une vidéo de l'écran…"))
         let recent = NSMenuItem(title: "Enregistrements récents", action: nil, keyEquivalent: "")
@@ -198,6 +223,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         rebuildRecentRecordingsMenu()
+        rebuildRecentCapturesMenu()
+    }
+
+    private func rebuildRecentCapturesMenu() {
+        guard let submenu = recentCapturesItem?.submenu else { return }
+        submenu.removeAllItems()
+        let history = CaptureHistory.shared
+        for entry in history.entries.prefix(8) {
+            let item = NSMenuItem(title: HistoryFormat.date(entry.createdAt), action: #selector(openRecentCapture(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.id
+            if let thumbnail = history.thumbnail(entry.id) {
+                // Vignette de 28 points de haut, aux proportions de la capture.
+                let height: CGFloat = 28
+                let width = min(64, height * CGFloat(thumbnail.width) / CGFloat(max(thumbnail.height, 1)))
+                item.image = NSImage(cgImage: thumbnail, size: NSSize(width: width, height: height))
+            }
+            submenu.addItem(item)
+        }
+        if history.entries.isEmpty {
+            let empty = AppSettings.shared.historyLimit == 0 ? "L'historique est désactivé (Réglages › Général)" : "Aucune capture"
+            submenu.addItem(NSMenuItem(title: empty, action: nil, keyEquivalent: ""))
+        }
+        submenu.addItem(.separator())
+        let all = NSMenuItem(title: "Toutes les captures…", action: #selector(showCaptures(_:)), keyEquivalent: "")
+        all.target = self
+        submenu.addItem(all)
     }
 
     private func rebuildRecentRecordingsMenu() {
@@ -256,18 +308,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func captureScreen(_ sender: Any?) { startCapture(.screen) }
     @objc func captureWebPage(_ sender: Any?) { startWebPageCapture() }
 
-    func startCapture(_ mode: CaptureMode) {
+    @objc func captureScreenDelayed(_ sender: NSMenuItem) {
+        startCapture(.screen, countdown: sender.tag)
+    }
+
+    /// - Parameter countdown: retardateur, en secondes : le temps d'ouvrir un menu ou de survoler un bouton.
+    func startCapture(_ mode: CaptureMode, countdown: Int = 0) {
         guard !isCapturing else { return }
         guard ensureScreenRecordingPermission() else { return }
         isCapturing = true
-        // Petit délai pour laisser le menu se refermer avant la capture.
-        let delay: TimeInterval = mode == .screen ? 0.3 : 0.05
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        let capture = {
             ScreenCapture.run(mode) { loaded in
                 self.isCapturing = false
-                if let loaded { self.openEditor(with: loaded) }
+                if let loaded { self.deliver(loaded) }
             }
         }
+        if countdown > 0, let screen = MainActor.assumeIsolated({ RecordingScreenSpace.screenUnderMouse() }) {
+            MainActor.assumeIsolated {
+                RecordingCountdown.run(on: screen, seconds: countdown) { finished in
+                    if finished {
+                        capture()
+                    } else {
+                        self.isCapturing = false // annulé avec Échap
+                    }
+                }
+            }
+            return
+        }
+        // Petit délai pour laisser le menu se refermer avant la capture.
+        let delay: TimeInterval = mode == .screen ? 0.3 : 0.05
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: capture)
+    }
+
+    /// Suite d'une capture réussie : l'éditeur, ou la copie immédiate (capture express).
+    private func deliver(_ loaded: LoadedImage) {
+        guard AppSettings.shared.afterCapture == .copy else {
+            openEditor(with: loaded)
+            return
+        }
+        let document = newDocument(for: loaded)
+        guard let rendered = document.renderExport(opaque: false, size: AppSettings.shared.copyImageSize),
+              ImageExport.copy(rendered.image, pixelScale: rendered.pixelScale) else {
+            openEditor(document: document)
+            return
+        }
+        NSSound(named: NSSound.Name("Pop"))?.play()
+        MainActor.assumeIsolated {
+            CaptureHUD.show(image: rendered.image) { [weak self] in
+                self?.openEditor(document: document)
+            }
+        }
+    }
+
+    /// Document d'une nouvelle capture, inscrite dans l'historique.
+    private func newDocument(for loaded: LoadedImage) -> EditorDocument {
+        let document = EditorDocument(image: loaded.image, pixelScale: loaded.pixelScale)
+        document.historyID = CaptureHistory.shared.add(image: loaded.image, pixelScale: document.pixelScale,
+                                                       style: document.style, limit: AppSettings.shared.historyLimit)
+        return document
+    }
+
+    /// Rouvre une capture de l'historique, avec ses annotations.
+    func openCapture(_ id: String) {
+        if let existing = editors.first(where: { $0.doc.historyID == id }) {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let stored = CaptureHistory.shared.load(id) else {
+            showMessage("Cette capture n'est plus disponible", detail: "Elle a été retirée de l'historique.")
+            return
+        }
+        let document = EditorDocument(image: stored.image, pixelScale: CGFloat(stored.state.pixelScale))
+        document.apply(stored.state)
+        document.historyID = id
+        openEditor(document: document)
+    }
+
+    @objc private func openRecentCapture(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        openCapture(id)
     }
 
     /// Capture la page de la fenêtre de navigateur la plus en avant, sans onglets ni barre d'adresse.
@@ -278,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         WebPageCapture.run { result in
             self.isCapturing = false
             switch result {
-            case .success(let loaded): self.openEditor(with: loaded)
+            case .success(let loaded): self.deliver(loaded)
             case .failure(let error): self.showMessage(error.title, detail: error.detail)
             }
         }
@@ -529,11 +649,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Éditeurs
 
     func openEditor(with loaded: LoadedImage) {
-        openEditor(document: EditorDocument(image: loaded.image, pixelScale: loaded.pixelScale))
+        openEditor(document: newDocument(for: loaded))
     }
 
     func openEditor(document: EditorDocument) {
         let controller = EditorWindowController(document: document)
+        controller.onOpenFiles = { [weak self] urls in
+            for url in urls { self?.openFile(url) }
+        }
         controller.onClose = { [weak self] closed in
             // Différé : on est encore dans la fermeture de la fenêtre.
             DispatchQueue.main.async { self?.editorDidClose(closed) }
@@ -665,11 +788,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func showLibrary(_ sender: Any?) {
-        windows.show(.library, title: "Enregistrements", size: NSSize(width: 840, height: 580), resizable: true) {
+        showLibrary(tab: .recordings)
+    }
+
+    @objc func showCaptures(_ sender: Any?) {
+        showLibrary(tab: .captures)
+    }
+
+    private func showLibrary(tab: LibraryTab) {
+        libraryTab.selection = tab
+        windows.show(.library, title: "Captures et enregistrements", size: NSSize(width: 840, height: 580), resizable: true) {
             LibraryView(library: library,
+                        history: .shared,
                         settings: .shared,
+                        tab: libraryTab,
                         onOpen: { [weak self] folder in self?.openRecording(folder: folder) },
+                        onOpenCapture: { [weak self] id in self?.openCapture(id) },
                         isOpen: { [weak self] folder in self?.editor(forRecording: folder) != nil },
+                        isCaptureOpen: { [weak self] id in self?.editors.contains { $0.doc.historyID == id } ?? false },
                         onOpenSettings: { [weak self] in self?.showSettings(nil) })
         }
         library.reload()
@@ -780,7 +916,10 @@ enum MainMenu {
         add(fileMenu, "Ouvrir une image ou une vidéo…", #selector(AppDelegate.openImage(_:)), "o")
         add(fileMenu, "Nouvelle depuis le presse-papiers", #selector(AppDelegate.pasteFromClipboard(_:)), "n")
         fileMenu.addItem(.separator())
+        add(fileMenu, "Toutes les captures…", #selector(AppDelegate.showCaptures(_:)), "")
+        fileMenu.addItem(.separator())
         add(fileMenu, "Enregistrer sous…", #selector(EditorWindowController.clicheSave(_:)), "s")
+        add(fileMenu, "Partager…", #selector(EditorWindowController.clicheShare(_:)), "")
         add(fileMenu, "Fermer", #selector(NSWindow.performClose(_:)), "w")
         attach(fileMenu, to: main, title: "Fichier")
 
@@ -793,6 +932,20 @@ enum MainMenu {
         add(editMenu, "Coller", #selector(NSText.paste(_:)), "v")
         add(editMenu, "Tout sélectionner", #selector(NSText.selectAll(_:)), "a")
         editMenu.addItem(.separator())
+        add(editMenu, "Copier le texte de la capture", #selector(EditorWindowController.clicheCopyText(_:)), "c", [.command, .shift])
+        editMenu.addItem(.separator())
+        add(editMenu, "Dupliquer l'annotation", #selector(EditorWindowController.clicheDuplicate(_:)), "d")
+        // Flèches haut et bas : elles marchent sur tous les claviers (les crochets demandent ⌥ en AZERTY).
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let arrange = NSMenu(title: "Disposition")
+        add(arrange, "Avancer d'un plan", #selector(EditorWindowController.clicheBringForward(_:)), up, [.command, .option])
+        add(arrange, "Reculer d'un plan", #selector(EditorWindowController.clicheSendBackward(_:)), down, [.command, .option])
+        add(arrange, "Premier plan", #selector(EditorWindowController.clicheBringToFront(_:)), up, [.command, .option, .shift])
+        add(arrange, "Arrière-plan", #selector(EditorWindowController.clicheSendToBack(_:)), down, [.command, .option, .shift])
+        let arrangeItem = NSMenuItem(title: "Disposition", action: nil, keyEquivalent: "")
+        arrangeItem.submenu = arrange
+        editMenu.addItem(arrangeItem)
         add(editMenu, "Effacer toutes les annotations", #selector(EditorWindowController.clicheClearAnnotations(_:)), "")
         attach(editMenu, to: main, title: "Édition")
 

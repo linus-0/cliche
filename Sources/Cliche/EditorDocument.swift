@@ -108,7 +108,7 @@ final class EditorDocument: ObservableObject {
     }
     @Published var tool: Tool = .rectangle {
         didSet {
-            UserDefaults.standard.set(tool.rawValue, forKey: Keys.tool)
+            defaults.set(tool.rawValue, forKey: Keys.tool)
             if tool != oldValue { selectedID = nil }
         }
     }
@@ -120,26 +120,39 @@ final class EditorDocument: ObservableObject {
     @Published var toast: ToastMessage?
 
     // Cadre
+    // Le cadre choisi est retenu pour la capture suivante (sauf quand on rouvre une ancienne capture :
+    // son cadre d'alors ne doit pas devenir celui des prochaines).
     @Published var background: Background {
-        didSet { UserDefaults.standard.set(background.storageString, forKey: Keys.background) }
+        didSet { remember(background.storageString, Keys.background) }
     }
     /// Image de fond perso en cours, et son identifiant dans `BackgroundLibrary`.
     @Published var backgroundImage: CGImage?
     @Published private(set) var backgroundImageID: String? {
-        didSet { UserDefaults.standard.set(backgroundImageID, forKey: Keys.backgroundImage) }
+        didSet { remember(backgroundImageID, Keys.backgroundImage) }
     }
     @Published var padding: Double {
-        didSet { UserDefaults.standard.set(padding, forKey: Keys.padding) }
+        didSet { remember(padding, Keys.padding) }
     }
     @Published var cornerRadius: Double {
-        didSet { UserDefaults.standard.set(cornerRadius, forKey: Keys.radius) }
+        didSet { remember(cornerRadius, Keys.radius) }
     }
     @Published var shadow: Double {
-        didSet { UserDefaults.standard.set(shadow, forKey: Keys.shadow) }
+        didSet { remember(shadow, Keys.shadow) }
     }
     @Published var aspect: AspectPreset {
-        didSet { UserDefaults.standard.set(aspect.rawValue, forKey: Keys.aspect) }
+        didSet { remember(aspect.rawValue, Keys.aspect) }
     }
+    private var remembersStyle = true
+    private let defaults: UserDefaults
+
+    private func remember(_ value: Any?, _ key: String) {
+        if remembersStyle { defaults.set(value, forKey: key) }
+    }
+
+    // Historique des captures
+    /// Identifiant de cette capture dans l'historique (nil : elle n'y est pas gardée).
+    var historyID: String?
+    var historyCreatedAt = Date()
 
     private var undoStack: [DocumentSnapshot] = [] {
         didSet { undoAvailabilityChanged() }
@@ -179,8 +192,11 @@ final class EditorDocument: ObservableObject {
         observeRecording(state)
     }
 
+    /// - Parameter defaults: où retenir le cadre et le style d'annotation pour la capture suivante.
     init(image: CGImage, pixelScale: CGFloat, video: VideoSource? = nil,
-         recording: RecordingEditorState? = nil, recordingInfo: RecordingInfo? = nil, recordingFolder: URL? = nil) {
+         recording: RecordingEditorState? = nil, recordingInfo: RecordingInfo? = nil, recordingFolder: URL? = nil,
+         defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.sourceImage = image
         self.image = image
         self.pixelScale = max(1, pixelScale)
@@ -195,7 +211,6 @@ final class EditorDocument: ObservableObject {
             self.filmstrip = nil
         }
 
-        let defaults = UserDefaults.standard
         self.color = RGBA(hexString: defaults.string(forKey: Keys.color) ?? "") ?? RGBA.annotationPalette[0]
         self.sizeLevel = defaults.object(forKey: Keys.size) as? Int ?? 1
         self.filled = defaults.bool(forKey: Keys.filled)
@@ -369,19 +384,19 @@ final class EditorDocument: ObservableObject {
 
     func setColor(_ newColor: RGBA) {
         color = newColor
-        UserDefaults.standard.set(newColor.hexString, forKey: Keys.color)
+        defaults.set(newColor.hexString, forKey: Keys.color)
         modifySelected(ifKind: \.usesColor) { $0.color = newColor }
     }
 
     func setSize(_ level: Int) {
         sizeLevel = level
-        UserDefaults.standard.set(level, forKey: Keys.size)
+        defaults.set(level, forKey: Keys.size)
         modifySelected(ifKind: \.usesSize) { $0.size = level }
     }
 
     func setFilled(_ value: Bool) {
         filled = value
-        UserDefaults.standard.set(value, forKey: Keys.filled)
+        defaults.set(value, forKey: Keys.filled)
         modifySelected(ifKind: \.usesFill) { $0.filled = value }
     }
 
@@ -440,9 +455,54 @@ final class EditorDocument: ObservableObject {
     }
 
     func deleteSelected() {
-        guard let id = selectedID, index(of: id) != nil else { return }
+        guard let id = selectedID, let position = index(of: id) else { return }
         pushUndo()
+        let removed = annotations[position]
         remove(id)
+        if removed.kind == .step {
+            // Les étapes suivantes reculent d'un numéro : la suite reste 1, 2, 3… sans trou.
+            for index in annotations.indices
+            where annotations[index].kind == .step && annotations[index].number > removed.number {
+                annotations[index].number -= 1
+            }
+        }
+    }
+
+    /// Copie l'annotation sélectionnée et sélectionne la copie, posée juste au-dessus de l'original.
+    /// `offset` : décalage en pixels de la capture (par défaut 12 points, pour que la copie se voie).
+    @discardableResult
+    func duplicateSelected(offset: CGFloat? = nil) -> UUID? {
+        guard let original = selected, let position = index(of: original.id) else { return nil }
+        pushUndo()
+        var copy = original
+        copy.id = UUID()
+        let shift = offset ?? 12 * pixelScale
+        copy.translate(dx: shift, dy: shift)
+        if copy.kind == .step { copy.number = nextStepNumber() }
+        annotations.insert(copy, at: position + 1)
+        selectedID = copy.id
+        return copy.id
+    }
+
+    enum StackMove {
+        case forward, backward, front, back
+    }
+
+    /// Change l'ordre d'empilement de l'annotation sélectionnée (la dernière de la liste est dessinée par-dessus).
+    func moveSelected(_ move: StackMove) {
+        guard let id = selectedID, let position = index(of: id) else { return }
+        let last = annotations.count - 1
+        let target: Int
+        switch move {
+        case .forward: target = min(position + 1, last)
+        case .backward: target = max(position - 1, 0)
+        case .front: target = last
+        case .back: target = 0
+        }
+        guard target != position else { return }
+        pushUndo()
+        let annotation = annotations.remove(at: position)
+        annotations.insert(annotation, at: target)
     }
 
     func clearAll() {
@@ -465,6 +525,34 @@ final class EditorDocument: ObservableObject {
             if Renderer.hits(a, point, tolerance: tolerance, scale: pixelScale) { return a }
         }
         return nil
+    }
+
+    // MARK: - Historique
+
+    /// Ce qu'il faut garder pour rouvrir la capture telle qu'elle est maintenant.
+    func captureState() -> CaptureState {
+        CaptureState(createdAt: historyCreatedAt,
+                     pixelScale: Double(pixelScale),
+                     annotations: shifted(annotations, dx: CGFloat(cropInsets.left), dy: CGFloat(cropInsets.top)),
+                     crop: cropInsets,
+                     style: style)
+    }
+
+    /// Remet la capture dans l'état gardé par l'historique. Rien n'est ajouté à l'annulation, et le cadre
+    /// retrouvé ne devient pas celui des prochaines captures.
+    func apply(_ state: CaptureState) {
+        remembersStyle = false
+        style = state.style
+        remembersStyle = true
+        historyCreatedAt = state.createdAt
+        // `setCrop` borne les marges à la taille de l'image ; sans annotations, il n'y a rien à décaler.
+        annotations = []
+        let undoable = undoStack.count
+        setCrop(state.crop)
+        while undoStack.count > undoable { undoStack.removeLast() }
+        undoGroupKey = nil
+        annotations = shifted(state.annotations, dx: -CGFloat(cropInsets.left), dy: -CGFloat(cropInsets.top))
+        selectedID = nil
     }
 
     // MARK: - Cadre
@@ -684,6 +772,27 @@ final class EditorDocument: ObservableObject {
         NSGraphicsContext.restoreGraphicsState()
 
         return ctx.makeImage()
+    }
+
+    /// Image finale à la taille demandée, avec les pixels par point qui en résultent
+    /// (pour que l'image s'affiche à la bonne taille une fois collée).
+    func renderExport(opaque: Bool, size: ImageExportSize) -> (image: CGImage, pixelScale: CGFloat)? {
+        guard let full = renderComposite(opaque: opaque) else { return nil }
+        let factor = size.factor(pixelSize: CGSize(width: full.width, height: full.height), pixelScale: pixelScale)
+        guard factor < 0.999 else { return (full, pixelScale) }
+        let width = max(1, Int((CGFloat(full.width) * factor).rounded()))
+        let height = max(1, Int((CGFloat(full.height) * factor).rounded()))
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: full.colorSpace ?? srgb, bitmapInfo: bitmapInfo)
+            ?? CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                         space: srgb, bitmapInfo: bitmapInfo)
+        guard let ctx = context else { return (full, pixelScale) }
+        ctx.interpolationQuality = .high
+        ctx.draw(full, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = ctx.makeImage() else { return (full, pixelScale) }
+        return (scaled, max(1, pixelScale * factor))
     }
 
     // MARK: - Notification éphémère

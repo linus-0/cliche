@@ -151,6 +151,82 @@ enum KeyNames {
     }
 }
 
+// MARK: - Après une capture
+
+enum AfterCapture: String, CaseIterable, Identifiable, Codable {
+    /// Ouvrir l'éditeur pour annoter.
+    case edit
+    /// Capture express : appliquer le dernier style et copier aussitôt, sans ouvrir l'éditeur.
+    case copy
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .edit: return "Ouvrir l'éditeur"
+        case .copy: return "Copier aussitôt (capture express)"
+        }
+    }
+}
+
+// MARK: - Tailles d'export
+
+/// Taille d'une image exportée ou copiée.
+enum ImageExportSize: String, CaseIterable, Identifiable, Codable {
+    /// Tous les pixels de la capture (deux par point sur un écran Retina).
+    case full
+    /// Un pixel par point : deux fois plus petite, quatre fois plus légère, sur un écran Retina.
+    case standard
+    /// Au plus 1600 pixels de large : pour un centre d'aide, un e-mail, une page web.
+    case web
+
+    static let webWidth: CGFloat = 1600
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .full: return "Pleine définition (Retina)"
+        case .standard: return "Taille écran (1×), plus légère"
+        case .web: return "Web : 1600 px de large au plus"
+        }
+    }
+
+    /// Réduction à appliquer à une image de `pixelSize` pixels, capturée à `pixelScale` pixels par point.
+    /// Jamais d'agrandissement : le résultat est entre 0 et 1.
+    func factor(pixelSize: CGSize, pixelScale: CGFloat) -> CGFloat {
+        switch self {
+        case .full: return 1
+        case .standard: return 1 / max(pixelScale, 1)
+        case .web: return min(1, Self.webWidth / max(pixelSize.width, 1))
+        }
+    }
+}
+
+/// Définition d'une vidéo exportée ou copiée.
+enum VideoExportSize: String, CaseIterable, Identifiable, Codable {
+    case maximum, p1080, p720
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .maximum: return "Maximale (jusqu'à 4K), la plus lourde"
+        case .p1080: return "1080p, bien pour Slack ou un e-mail"
+        case .p720: return "720p, la plus légère"
+        }
+    }
+
+    /// (Grand côté, petit côté) maximum de la vidéo, en pixels.
+    var maxSize: (CGFloat, CGFloat) {
+        switch self {
+        case .maximum: return (3840, 2160)
+        case .p1080: return (1920, 1080)
+        case .p720: return (1280, 720)
+        }
+    }
+}
+
 // MARK: - Réglages
 
 /// Réglages de l'app, gardés d'un lancement à l'autre. Lus et modifiés sur le fil principal.
@@ -166,6 +242,11 @@ final class AppSettings: ObservableObject {
         static let retentionDays = "recording.retentionDays"
         static let checksForUpdates = "updates.checkAtLaunch"
         static let customColors = "annotation.customColors"
+        static let copyImageSize = "export.copyImageSize"
+        static let copyVideoSize = "export.copyVideoSize"
+        static let jpegQuality = "export.jpegQuality"
+        static let afterCapture = "capture.after"
+        static let historyLimit = "capture.historyLimit"
     }
 
     static let countdownChoices = [0, 3, 5, 10]
@@ -173,6 +254,8 @@ final class AppSettings: ObservableObject {
     /// Durées de conservation proposées, en jours (0 : garder).
     static let retentionChoices = [0, 7, 30, 90]
     static let maximumCustomColors = 4
+    /// Nombre de captures gardées dans l'historique (0 : aucune).
+    static let historyChoices = [0, 10, 30, 100]
 
     private let defaults: UserDefaults
 
@@ -203,6 +286,25 @@ final class AppSettings: ObservableObject {
     }
     /// Couleurs d'annotation perso déjà utilisées, la plus récente en premier.
     @Published private(set) var customColors: [RGBA]
+    /// Taille des images copiées dans le presse-papiers (⌘C).
+    @Published var copyImageSize: ImageExportSize {
+        didSet { defaults.set(copyImageSize.rawValue, forKey: Keys.copyImageSize) }
+    }
+    /// Définition des vidéos copiées dans le presse-papiers (⌘C).
+    @Published var copyVideoSize: VideoExportSize {
+        didSet { defaults.set(copyVideoSize.rawValue, forKey: Keys.copyVideoSize) }
+    }
+    /// Qualité des JPEG, de 0,5 à 1.
+    @Published var jpegQuality: Double {
+        didSet { defaults.set(jpegQuality, forKey: Keys.jpegQuality) }
+    }
+    @Published var afterCapture: AfterCapture {
+        didSet { defaults.set(afterCapture.rawValue, forKey: Keys.afterCapture) }
+    }
+    /// Nombre de captures gardées dans l'historique, avec leurs annotations (0 : aucune).
+    @Published var historyLimit: Int {
+        didSet { defaults.set(historyLimit, forKey: Keys.historyLimit) }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -216,6 +318,13 @@ final class AppSettings: ObservableObject {
         retentionDays = max(0, defaults.integer(forKey: Keys.retentionDays))
         checksForUpdates = defaults.object(forKey: Keys.checksForUpdates) as? Bool ?? true
         customColors = (defaults.stringArray(forKey: Keys.customColors) ?? []).compactMap { RGBA(hexString: $0) }
+        copyImageSize = ImageExportSize(rawValue: defaults.string(forKey: Keys.copyImageSize) ?? "") ?? .full
+        copyVideoSize = VideoExportSize(rawValue: defaults.string(forKey: Keys.copyVideoSize) ?? "") ?? .p1080
+        let storedQuality = defaults.object(forKey: Keys.jpegQuality) as? Double ?? 0.9
+        jpegQuality = min(max(storedQuality, 0.5), 1)
+        afterCapture = AfterCapture(rawValue: defaults.string(forKey: Keys.afterCapture) ?? "") ?? .edit
+        let storedLimit = defaults.object(forKey: Keys.historyLimit) as? Int ?? 30
+        historyLimit = Self.historyChoices.contains(storedLimit) ? storedLimit : 30
     }
 
     // MARK: Raccourcis

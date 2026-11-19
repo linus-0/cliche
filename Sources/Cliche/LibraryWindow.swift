@@ -4,8 +4,27 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Fenêtre « Enregistrements » : tous les enregistrements d'écran, avec vignette, durée et poids,
-// pour les rouvrir, les renommer ou les supprimer sans passer par le Finder.
+// Fenêtre « Captures et enregistrements » : l'historique des captures (rouvrables avec leurs
+// annotations) et tous les enregistrements d'écran (vignette, durée, poids), pour les rouvrir,
+// les renommer ou les supprimer sans passer par le Finder.
+
+enum LibraryTab: String, CaseIterable, Identifiable {
+    case captures, recordings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .captures: return "Captures"
+        case .recordings: return "Enregistrements"
+        }
+    }
+}
+
+/// Onglet affiché : choisi par le menu qui ouvre la fenêtre, puis par l'utilisateur.
+final class LibraryTabSelection: ObservableObject {
+    @Published var selection = LibraryTab.recordings
+}
 
 struct RecordingEntry: Identifiable, Equatable {
     let folder: URL
@@ -115,11 +134,16 @@ enum LibraryFormat {
 
 struct LibraryView: View {
     @ObservedObject var library: RecordingLibrary
+    @ObservedObject var history: CaptureHistory
     @ObservedObject var settings: AppSettings
+    @ObservedObject var tab: LibraryTabSelection
     /// Ouvre l'enregistrement dans l'éditeur.
     let onOpen: (URL) -> Void
+    /// Rouvre une capture de l'historique.
+    let onOpenCapture: (String) -> Void
     /// Vrai si l'enregistrement est ouvert dans un éditeur : on ne le renomme ni ne le supprime alors.
     let isOpen: (URL) -> Bool
+    let isCaptureOpen: (String) -> Bool
     let onOpenSettings: () -> Void
 
     @State private var renaming: RecordingEntry?
@@ -131,23 +155,20 @@ struct LibraryView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
-            if library.entries.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                        ForEach(library.entries) { entry in
-                            RecordingCard(entry: entry, thumbnail: library.thumbnails[entry.id],
-                                          onOpen: { onOpen(entry.folder) },
-                                          onReveal: { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) },
-                                          onRename: { beginRenaming(entry) },
-                                          onDelete: { beginDeleting(entry) })
-                        }
-                    }
-                    .padding(18)
+            Picker("Affichage", selection: $tab.selection) {
+                ForEach(LibraryTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
                 }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 300)
+            .padding(.top, 12)
+            if tab.selection == .captures {
+                CapturesGrid(history: history, settings: settings, onOpen: onOpenCapture, isOpen: isCaptureOpen,
+                             onOpenSettings: onOpenSettings)
+            } else {
+                recordings
             }
         }
         .frame(minWidth: 560, minHeight: 380)
@@ -167,6 +188,29 @@ struct LibraryView: View {
             Button("OK", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+    }
+
+    private var recordings: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if library.entries.isEmpty {
+                emptyState
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        ForEach(library.entries) { entry in
+                            RecordingCard(entry: entry, thumbnail: library.thumbnails[entry.id],
+                                          onOpen: { onOpen(entry.folder) },
+                                          onReveal: { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) },
+                                          onRename: { beginRenaming(entry) },
+                                          onDelete: { beginDeleting(entry) })
+                        }
+                    }
+                    .padding(18)
+                }
+            }
         }
     }
 
@@ -348,5 +392,138 @@ private struct RecordingCard: View {
         }
         parts.append(LibraryFormat.size(entry.size))
         return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Historique des captures
+
+private struct CapturesGrid: View {
+    @ObservedObject var history: CaptureHistory
+    @ObservedObject var settings: AppSettings
+    let onOpen: (String) -> Void
+    let isOpen: (String) -> Bool
+    let onOpenSettings: () -> Void
+
+    @State private var confirmsClearing = false
+
+    private let columns = [GridItem(.adaptive(minimum: 200, maximum: 280), spacing: 16)]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(history.entries.count == 1 ? "1 capture" : "\(history.entries.count) captures")
+                        .font(.headline)
+                    Text(settings.historyLimit == 0
+                         ? "L'historique est désactivé : les captures ne sont pas gardées."
+                         : "Les \(settings.historyLimit) dernières sont gardées sur ce Mac, avec leurs annotations.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Réglages de l'historique…", action: onOpenSettings)
+                Button("Vider…", role: .destructive) { confirmsClearing = true }
+                    .disabled(history.entries.isEmpty)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            Divider()
+            if history.entries.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.stack")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.tertiary)
+                    Text("Aucune capture")
+                        .font(.title3.weight(.medium))
+                    Text("Chaque capture est gardée ici avec ses annotations : tu peux la rouvrir pour corriger un texte ou changer le fond.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 360)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        ForEach(history.entries) { entry in
+                            CaptureCard(entry: entry, thumbnail: history.thumbnail(entry.id),
+                                        onOpen: { onOpen(entry.id) },
+                                        onDelete: {
+                                            // Une capture ouverte reste dans l'historique : son éditeur continue d'y écrire.
+                                            if !isOpen(entry.id) { history.remove(entry.id) }
+                                        })
+                        }
+                    }
+                    .padding(18)
+                }
+            }
+        }
+        .onAppear { history.reload() }
+        .alert("Vider l'historique des captures ?", isPresented: $confirmsClearing) {
+            Button("Vider", role: .destructive) {
+                for entry in history.entries where !isOpen(entry.id) { history.remove(entry.id) }
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Les captures gardées et leurs annotations sont supprimées. Les images que tu as déjà enregistrées ou collées ailleurs ne sont pas touchées.")
+        }
+    }
+}
+
+private struct CaptureCard: View {
+    let entry: HistoryEntry
+    let thumbnail: CGImage?
+    let onOpen: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.07))
+                if let thumbnail {
+                    Image(decorative: thumbnail, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(6)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title)
+                        .foregroundStyle(.tertiary)
+                }
+                if isHovered {
+                    Color.black.opacity(0.22)
+                    Image(systemName: "pencil.circle.fill")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.white)
+                }
+            }
+            .aspectRatio(16.0 / 10, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .onHover { isHovered = $0 }
+            .help("Rouvrir cette capture dans l'éditeur")
+
+            HStack {
+                Text(HistoryFormat.date(entry.createdAt))
+                    .font(.callout)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button(action: onDelete) { Image(systemName: "trash") }
+                    .buttonStyle(.borderless)
+                    .help("Retirer de l'historique")
+            }
+        }
+        .contextMenu {
+            Button("Rouvrir", action: onOpen)
+            Button("Retirer de l'historique", role: .destructive, action: onDelete)
+        }
     }
 }

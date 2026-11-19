@@ -189,7 +189,7 @@ private final class PickerSession {
 // MARK: - Barre de choix
 
 /// Les boutons réagissent dès le premier clic, même si la barre n'est plus la fenêtre active.
-private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 

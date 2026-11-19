@@ -66,6 +66,9 @@ struct RGBA: Equatable, Codable {
         RGBA(hex: 0xFFFFFF)  // blanc
     ]
 
+    /// Couleur du cache opaque.
+    static let redaction = RGBA(hex: 0x111111)
+
     static let backgroundSolids: [RGBA] = [
         RGBA(hex: 0xFFFFFF),
         RGBA(hex: 0xE9E9EE),
@@ -76,7 +79,7 @@ struct RGBA: Equatable, Codable {
 // MARK: - Outils
 
 enum Tool: String, CaseIterable, Identifiable, Codable {
-    case select, rectangle, roundedRect, ellipse, arrow, text, focus, blur, pixelate, step, pen, highlighter
+    case select, rectangle, roundedRect, ellipse, arrow, text, focus, blur, pixelate, redact, step, pen, highlighter
 
     var id: String { rawValue }
 
@@ -91,6 +94,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         case .focus: return "Focus (assombrit le reste)"
         case .blur: return "Flou"
         case .pixelate: return "Pixellisation"
+        case .redact: return "Cache opaque"
         case .step: return "Étape numérotée"
         case .pen: return "Crayon"
         case .highlighter: return "Surligneur"
@@ -108,6 +112,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         case .focus: return "viewfinder"
         case .blur: return "drop"
         case .pixelate: return "squareshape.split.3x3"
+        case .redact: return "rectangle.fill"
         case .step: return "1.circle"
         case .pen: return "pencil.tip"
         case .highlighter: return "highlighter"
@@ -126,6 +131,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         case .focus: return "f"
         case .blur: return "b"
         case .pixelate: return "x"
+        case .redact: return "m"
         case .step: return "n"
         case .pen: return "p"
         case .highlighter: return "h"
@@ -138,17 +144,17 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
     /// Annotations définies par un rectangle redimensionnable par ses coins.
     var isRectBased: Bool {
         switch self {
-        case .rectangle, .roundedRect, .ellipse, .focus, .blur, .pixelate: return true
+        case .rectangle, .roundedRect, .ellipse, .focus, .blur, .pixelate, .redact: return true
         default: return false
         }
     }
 
-    /// L'annotation utilise la couleur choisie.
-    var usesColor: Bool { self != .select && !isRegion }
+    /// L'annotation utilise la couleur choisie. (Le cache opaque est toujours noir.)
+    var usesColor: Bool { self != .select && self != .redact && !isRegion }
 
     /// L'annotation utilise la taille S / M / L / XL : épaisseur du trait, taille du texte,
     /// ou force du flou et de la pixellisation.
-    var usesSize: Bool { self != .select && self != .focus }
+    var usesSize: Bool { self != .select && self != .focus && self != .redact }
 
     /// « Remplir » a un effet : fond translucide d'une forme, bulle colorée d'un texte.
     var usesFill: Bool {
@@ -174,6 +180,8 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .select: return "Clique sur une annotation pour la déplacer ou changer son style."
         case .focus: return "Trace la zone à garder en lumière : le reste de la capture est assombri."
+        case .redact: return "Cache opaque : ce qui est dessous est vraiment masqué, ce qu'un flou ne garantit pas."
+        case .text: return "Entrée valide · ⌥↩ va à la ligne"
         default: return nil
         }
     }
