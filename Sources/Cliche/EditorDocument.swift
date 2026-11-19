@@ -99,6 +99,8 @@ final class EditorDocument: ObservableObject {
     let cursorImages: [Int: CursorImage]
     /// Vignettes de la vidéo, pour la ligne de temps d'un enregistrement.
     let filmstrip: Filmstrip?
+    /// Vidéo de la webcam filmée pendant l'enregistrement (nil : pas de caméra).
+    let camera: VideoSource?
     private var recordingObservers = Set<AnyCancellable>()
 
     // Annotations
@@ -176,7 +178,8 @@ final class EditorDocument: ObservableObject {
 
     /// Enregistrement d'écran fait par Cliché. `edit` : montage sauvegardé lors d'une ouverture précédente.
     convenience init(video: VideoSource, firstFrame: CGImage, info: RecordingInfo, track: CursorTrack,
-                     folder: URL?, edit: RecordingEdit? = nil) {
+                     folder: URL?, edit: RecordingEdit? = nil, camera: VideoSource? = nil,
+                     defaults: UserDefaults = .standard) {
         var initial = edit ?? RecordingEdit(zoom: RecordingStore.defaultZoom, cursor: RecordingStore.defaultCursor)
         if edit == nil {
             // Premier montage : un zoom sur chaque groupe de clics.
@@ -187,7 +190,7 @@ final class EditorDocument: ObservableObject {
             AutoZoom.segments(clicks: track.clicks, duration: video.duration, settings: settings)
         }
         self.init(image: firstFrame, pixelScale: CGFloat(info.scale), video: video,
-                  recording: state, recordingInfo: info, recordingFolder: folder)
+                  recording: state, recordingInfo: info, recordingFolder: folder, camera: camera, defaults: defaults)
         self.trimEnd = video.duration
         observeRecording(state)
     }
@@ -195,8 +198,9 @@ final class EditorDocument: ObservableObject {
     /// - Parameter defaults: où retenir le cadre et le style d'annotation pour la capture suivante.
     init(image: CGImage, pixelScale: CGFloat, video: VideoSource? = nil,
          recording: RecordingEditorState? = nil, recordingInfo: RecordingInfo? = nil, recordingFolder: URL? = nil,
-         defaults: UserDefaults = .standard) {
+         camera: VideoSource? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.camera = camera
         self.sourceImage = image
         self.image = image
         self.pixelScale = max(1, pixelScale)
@@ -254,6 +258,13 @@ final class EditorDocument: ObservableObject {
                 if let folder = self?.recordingFolder { RecordingStore.save(edit, in: folder) }
             }
             .store(in: &recordingObservers)
+    }
+
+    /// Volume de la piste son n° `index` de la vidéo : celui réglé au montage pour un enregistrement
+    /// (son du Mac, micro), 1 pour une vidéo importée.
+    func audioVolume(forTrack index: Int) -> Double {
+        guard let recording, let kinds = recordingInfo?.audioTracks, kinds.indices.contains(index) else { return 1 }
+        return max(0, recording.edit.audio.volume(for: kinds[index]))
     }
 
     /// Sauvegarde immédiate (à la fermeture de la fenêtre).

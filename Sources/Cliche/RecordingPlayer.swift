@@ -13,8 +13,7 @@ final class RecordingPlayerController {
     private var cancellables = Set<AnyCancellable>()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
-    private var builtClips: [Clip] = []
-    private var builtSize = CGSize.zero
+    private var built = RenderComposition.Structure()
     private var rebuildScheduled = false
     private var seeking = false
     private var pendingSeek: Double?
@@ -23,7 +22,6 @@ final class RecordingPlayerController {
         self.doc = doc
         self.state = state
         player.actionAtItemEnd = .pause
-        player.isMuted = true
 
         state.onSeek = { [weak self] time in self?.seek(to: time) }
         state.onTogglePlay = { [weak self] in self?.togglePlay() }
@@ -108,21 +106,22 @@ final class RecordingPlayerController {
         // Pendant un export, seule la progression change : inutile de reconstruire.
         // Pendant le réglage du recadrage non plus : il ne s'applique qu'à la validation.
         guard doc.exportProgress == nil, !doc.isCropping else { return }
-        guard let (composition, videoComposition) = try? VideoRenderer.makeComposition(
-            doc, maxSize: VideoRenderer.previewMaxSize) else { return }
+        guard let rendered = try? VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize) else { return }
 
-        let clips = state.edit.clips
-        if let item = player.currentItem, clips == builtClips, videoComposition.renderSize == builtSize {
-            // Seul le rendu change : on garde la lecture où elle en est.
-            item.videoComposition = videoComposition
+        if let item = player.currentItem, rendered.structure == built {
+            // Seul le rendu change (ou le volume) : on garde la lecture où elle en est.
+            item.videoComposition = rendered.videoComposition
+            item.audioMix = rendered.audioMix
             if !state.isPlaying { seek(to: state.currentTime) }
         } else {
             let wasPlaying = state.isPlaying
-            let item = AVPlayerItem(asset: composition)
-            item.videoComposition = videoComposition
+            let item = AVPlayerItem(asset: rendered.composition)
+            item.videoComposition = rendered.videoComposition
+            item.audioMix = rendered.audioMix
+            // Passage accéléré ou ralenti : les voix gardent leur hauteur.
+            item.audioTimePitchAlgorithm = .spectral
             player.replaceCurrentItem(with: item)
-            builtClips = clips
-            builtSize = videoComposition.renderSize
+            built = rendered.structure
             state.currentTime = min(state.currentTime, state.outputDuration)
             seek(to: state.currentTime)
             if wasPlaying { player.play() }

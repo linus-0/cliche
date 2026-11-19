@@ -323,8 +323,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let loaded { self.deliver(loaded) }
             }
         }
-        if countdown > 0, let screen = MainActor.assumeIsolated({ RecordingScreenSpace.screenUnderMouse() }) {
-            MainActor.assumeIsolated {
+        if countdown > 0 {
+            // Retardateur : le compte à rebours s'affiche sur l'écran où se trouve la souris.
+            let started: Bool = MainActor.assumeIsolated {
+                guard let screen = RecordingScreenSpace.screenUnderMouse() else { return false }
                 RecordingCountdown.run(on: screen, seconds: countdown) { finished in
                     if finished {
                         capture()
@@ -332,8 +334,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.isCapturing = false // annulé avec Échap
                     }
                 }
+                return true
             }
-            return
+            if started { return }
         }
         // Petit délai pour laisser le menu se refermer avant la capture.
         let delay: TimeInterval = mode == .screen ? 0.3 : 0.05

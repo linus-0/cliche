@@ -33,7 +33,9 @@ final class GIFExporter {
                        progress: @escaping (Double) -> Void,
                        completion: @escaping (Error?) -> Void) -> GIFExporter? {
         do {
-            let (composition, videoComposition) = try VideoRenderer.makeComposition(doc, maxSize: maxSize)
+            let rendered = try VideoRenderer.makeComposition(doc, maxSize: maxSize)
+            let composition = rendered.composition
+            let videoComposition = rendered.videoComposition
             let duration = composition.duration.seconds
             guard duration <= maximumDuration + 0.5 else {
                 throw VideoError.exportFailed("la vidéo dépasse \(Int(maximumDuration)) secondes, c'est trop long pour un GIF")
@@ -62,7 +64,6 @@ final class GIFExporter {
             generator.videoComposition = videoComposition
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
-            generator.appliesPreferredTrackTransform = true
             let exporter = GIFExporter(generator: generator)
 
             var handled = 0

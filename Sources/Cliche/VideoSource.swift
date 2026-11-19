@@ -40,6 +40,8 @@ final class VideoSource {
     let asset: AVURLAsset
     let videoTrack: AVAssetTrack
     let audioTracks: [AVAssetTrack]
+    /// Ce que couvre chaque piste son dans le fichier (une piste peut commencer après la vidéo ou finir avant).
+    let audioTimeRanges: [CMTimeRange]
     let duration: Double
     let naturalSize: CGSize
     let transform: CGAffineTransform
@@ -56,12 +58,14 @@ final class VideoSource {
     }
 
     private init(url: URL, asset: AVURLAsset, videoTrack: AVAssetTrack, audioTracks: [AVAssetTrack],
+                 audioTimeRanges: [CMTimeRange],
                  duration: Double, naturalSize: CGSize, transform: CGAffineTransform, frameRate: Float) {
         self.url = url
         self.displayName = url.lastPathComponent
         self.asset = asset
         self.videoTrack = videoTrack
         self.audioTracks = audioTracks
+        self.audioTimeRanges = audioTimeRanges
         self.duration = duration
         self.naturalSize = naturalSize
         self.transform = transform
@@ -85,7 +89,13 @@ final class VideoSource {
         }
         let (naturalSize, transform, frameRate) = try await track.load(.naturalSize, .preferredTransform, .nominalFrameRate)
         let audio = try await asset.loadTracks(withMediaType: .audio)
+        var audioRanges: [CMTimeRange] = []
+        for audioTrack in audio {
+            let range = try? await audioTrack.load(.timeRange)
+            audioRanges.append(range ?? CMTimeRange(start: .zero, duration: duration))
+        }
         let source = VideoSource(url: url, asset: asset, videoTrack: track, audioTracks: audio,
+                                 audioTimeRanges: audioRanges,
                                  duration: max(duration.seconds, 0.04), naturalSize: naturalSize,
                                  transform: transform, frameRate: frameRate)
         guard let first = await source.frame(at: min(0.05, source.duration / 2)) else {

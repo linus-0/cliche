@@ -8,6 +8,21 @@ import UniformTypeIdentifiers
 /// Les calques fixes (fond, ombre, annotations, masques) sont pré-rendus ; à chaque image,
 /// Core Image recadre la vidéo, la place dans le cadre arrondi et superpose les annotations.
 struct VideoRenderPlan {
+    /// Pastille de la webcam : où la poser, et les calques préparés pour elle.
+    struct CameraOverlay {
+        /// Position dans la composition, repère Core Image (origine en bas à gauche).
+        let rect: CGRect
+        /// Forme de la pastille, en blanc sur noir.
+        let mask: CIImage
+        /// Ombre portée, dessinée sous l'image de la caméra.
+        let shadow: CIImage
+        /// Liseré, dessiné par-dessus.
+        let ring: CIImage
+        let mirrored: Bool
+        /// Orientation à appliquer aux images brutes de la caméra.
+        let orientation: CGImagePropertyOrientation?
+    }
+
     let renderSize: CGSize
     /// Zone gardée de la vidéo, en pixels de l'image orientée (origine en haut à gauche).
     let crop: CGRect
@@ -23,6 +38,8 @@ struct VideoRenderPlan {
     let orientedSize: CGSize
     /// Zooms et curseur d'un enregistrement d'écran (nil pour une vidéo importée).
     let motion: RecordingMotion?
+    /// Pastille de la webcam (nil : pas de caméra, ou pastille masquée).
+    let camera: CameraOverlay?
 
     /// - Parameter maxSize: (grand côté, petit côté) maximum de la vidéo exportée.
     static func make(_ doc: EditorDocument, maxSize: (CGFloat, CGFloat)) -> VideoRenderPlan? {
@@ -82,6 +99,42 @@ struct VideoRenderPlan {
                                           crop: crop, sourceSize: video.orientedSize, shapes: doc.cursorImages)
         }
 
+        // Pastille de la webcam : dans un coin de la vidéo, un peu en retrait du bord.
+        var camera: CameraOverlay?
+        if let source = doc.camera, let settings = doc.recording?.edit.camera, settings.visible {
+            let box = CameraSettings.box(settings, in: r)
+            let side = box.width
+            let shape = settings.shape == .circle ? CGPath(ellipseIn: box, transform: nil)
+                                                  : roundedRectPath(box, radius: side * 0.22)
+            let mask = layer { ctx in
+                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+                ctx.fill(CGRect(origin: .zero, size: layout.size))
+                ctx.addPath(shape)
+                ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+                ctx.fillPath()
+            }
+            let shadow = layer { ctx in
+                let ds = deviceScale(of: ctx)
+                ctx.setShadow(offset: CGSize(width: 0, height: -side * 0.03 * ds), blur: side * 0.09 * ds,
+                              color: CGColor(gray: 0, alpha: 0.45))
+                ctx.addPath(shape)
+                ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
+                ctx.fillPath()
+            }
+            let ring = layer { ctx in
+                ctx.addPath(shape)
+                ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9))
+                ctx.setLineWidth(max(side * 0.018, 1.5 / max(sx, 0.01)))
+                ctx.strokePath()
+            }
+            if let mask, let shadow, let ring {
+                camera = CameraOverlay(rect: CGRect(x: box.minX * sx, y: CGFloat(outH) - box.maxY * sy,
+                                                    width: box.width * sx, height: box.height * sy),
+                                       mask: mask, shadow: shadow, ring: ring,
+                                       mirrored: settings.mirrored, orientation: source.orientation)
+            }
+        }
+
         return VideoRenderPlan(renderSize: CGSize(width: outW, height: outH),
                                crop: crop,
                                imageRectCI: rectCI,
@@ -92,16 +145,20 @@ struct VideoRenderPlan {
                                pixels: pixels,
                                orientation: video.orientation,
                                orientedSize: video.orientedSize,
-                               motion: motion)
+                               motion: motion,
+                               camera: camera)
     }
 
     /// Compose une image de la vidéo.
-    /// - Parameter outputTime: instant dans la vidéo montée (sert aux zooms et au curseur d'un enregistrement).
-    func compose(_ source: CIImage, at outputTime: Double = 0) -> CIImage {
+    /// - Parameters:
+    ///   - source: image de la vidéo telle que le fichier la contient (pas encore tournée), sauf si
+    ///     `sourceIsOriented` est vrai.
+    ///   - cameraFrame: image de la webcam au même instant, s'il y en a une.
+    ///   - outputTime: instant dans la vidéo montée (sert aux zooms et au curseur d'un enregistrement).
+    func compose(_ source: CIImage, camera cameraFrame: CIImage? = nil, at outputTime: Double = 0,
+                 sourceIsOriented: Bool = false) -> CIImage {
         var src = source
-        // Selon la version de macOS, l'image arrive déjà tournée ou non : on vérifie à la taille.
-        if let orientation,
-           abs(src.extent.width - orientedSize.width) > 1 || abs(src.extent.height - orientedSize.height) > 1 {
+        if !sourceIsOriented, let orientation {
             src = src.oriented(orientation)
         }
         src = src.transformed(by: CGAffineTransform(translationX: -src.extent.minX, y: -src.extent.minY))
@@ -156,7 +213,46 @@ struct VideoRenderPlan {
             kCIInputBackgroundImageKey: underlay,
             kCIInputMaskImageKey: roundMask
         ])
-        return overlay.composited(over: framed).cropped(to: CGRect(origin: .zero, size: renderSize))
+        var result = overlay.composited(over: framed)
+        if let camera, let cameraFrame {
+            result = Self.addCamera(cameraFrame, with: camera, over: result)
+        }
+        return result.cropped(to: CGRect(origin: .zero, size: renderSize))
+    }
+
+    /// Pose l'image de la webcam dans sa pastille : elle la remplit (recadrage centré), avec son ombre et son liseré.
+    private static func addCamera(_ frame: CIImage, with camera: CameraOverlay, over background: CIImage) -> CIImage {
+        var image = frame
+        if let orientation = camera.orientation { image = image.oriented(orientation) }
+        if camera.mirrored { image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1)) }
+        guard image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite else { return background }
+        let scale = max(camera.rect.width / image.extent.width, camera.rect.height / image.extent.height)
+        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        image = image
+            .transformed(by: CGAffineTransform(translationX: camera.rect.midX - image.extent.midX,
+                                               y: camera.rect.midY - image.extent.midY))
+            .cropped(to: camera.rect)
+        let shaped = image.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: camera.shadow.composited(over: background),
+            kCIInputMaskImageKey: camera.mask
+        ])
+        return camera.ring.composited(over: shaped)
+    }
+}
+
+extension CameraSettings {
+    /// Marge entre la pastille et le bord de la vidéo, en fraction du petit côté de la vidéo.
+    static let margin = 0.035
+    static let sizeRange = 0.12...0.45
+
+    /// Carré de la pastille dans le rectangle de la vidéo `rect` (origine en haut à gauche).
+    static func box(_ settings: CameraSettings, in rect: CGRect) -> CGRect {
+        let shortest = min(rect.width, rect.height)
+        let side = CGFloat(min(max(settings.size, sizeRange.lowerBound), sizeRange.upperBound)) * shortest
+        let margin = CGFloat(Self.margin) * shortest
+        return CGRect(x: settings.corner.isLeft ? rect.minX + margin : rect.maxX - margin - side,
+                      y: settings.corner.isTop ? rect.minY + margin : rect.maxY - margin - side,
+                      width: side, height: side)
     }
 }
 
@@ -169,13 +265,110 @@ enum VideoCodec: Int {
     }
 }
 
+// MARK: - Composition image par image
+
+#if compiler(>=6.0)
+/// Réglages des images échangées avec AVFoundation (le type attendu dépend de la version du kit de développement).
+typealias PixelBufferAttributes = [String: any Sendable]
+#else
+typealias PixelBufferAttributes = [String: Any]
+#endif
+
+/// Consigne donnée au moteur de rendu pour toute la durée de la vidéo : les pistes dont il lui faut
+/// les images (l'écran, et la webcam s'il y en a une) et le plan de rendu.
+final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
+    let timeRange: CMTimeRange
+    let enablePostProcessing: Bool = false
+    let containsTweening: Bool = true
+    let requiredSourceTrackIDs: [NSValue]?
+    let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+
+    let plan: VideoRenderPlan
+    let screenTrackID: CMPersistentTrackID
+    let cameraTrackID: CMPersistentTrackID?
+
+    init(timeRange: CMTimeRange, plan: VideoRenderPlan, screenTrackID: CMPersistentTrackID,
+         cameraTrackID: CMPersistentTrackID?) {
+        self.timeRange = timeRange
+        self.plan = plan
+        self.screenTrackID = screenTrackID
+        self.cameraTrackID = cameraTrackID
+        var tracks = [NSNumber(value: screenTrackID) as NSValue]
+        if let cameraTrackID { tracks.append(NSNumber(value: cameraTrackID) as NSValue) }
+        requiredSourceTrackIDs = tracks
+    }
+}
+
+/// Moteur de rendu : pour chaque image de la vidéo montée, il reçoit l'image de l'écran (et celle de
+/// la webcam) et rend la composition décrite par le plan. Le même moteur sert à la lecture dans
+/// l'éditeur, à l'export MP4 et au GIF : ce qu'on voit est ce qu'on exporte.
+final class RenderCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+    /// Les images composées sont écrites en Rec. 709, l'espace de couleurs annoncé pour la vidéo.
+    private static let outputSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    private static let pixelBufferAttributes: PixelBufferAttributes = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferMetalCompatibilityKey as String: true
+    ]
+
+    var sourcePixelBufferAttributes: PixelBufferAttributes? { Self.pixelBufferAttributes }
+    var requiredPixelBufferAttributesForRenderContext: PixelBufferAttributes { Self.pixelBufferAttributes }
+
+    func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
+
+    func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        guard let instruction = request.videoCompositionInstruction as? RenderInstruction,
+              let screen = request.sourceFrame(byTrackID: instruction.screenTrackID),
+              let output = request.renderContext.newPixelBuffer() else {
+            request.finish(with: VideoError.compositionFailed)
+            return
+        }
+        let plan = instruction.plan
+        var camera: CIImage?
+        if let id = instruction.cameraTrackID, let frame = request.sourceFrame(byTrackID: id) {
+            camera = CIImage(cvPixelBuffer: frame)
+        }
+        var image = plan.compose(CIImage(cvPixelBuffer: screen), camera: camera, at: request.compositionTime.seconds)
+
+        // En principe l'image demandée a la taille du plan ; sinon (aperçu réduit) on met à l'échelle.
+        let width = CGFloat(CVPixelBufferGetWidth(output))
+        let height = CGFloat(CVPixelBufferGetHeight(output))
+        if abs(width - plan.renderSize.width) > 0.5 || abs(height - plan.renderSize.height) > 0.5 {
+            image = image.transformed(by: CGAffineTransform(scaleX: width / plan.renderSize.width,
+                                                            y: height / plan.renderSize.height))
+        }
+        Self.context.render(image, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                            colorSpace: Self.outputSpace)
+        request.finish(withComposedVideoFrame: output)
+    }
+
+    func cancelAllPendingVideoCompositionRequests() {}
+}
+
+/// Vidéo montée, prête à être lue ou exportée.
+struct RenderComposition {
+    let composition: AVMutableComposition
+    let videoComposition: AVMutableVideoComposition
+    /// Volume de chaque piste son (nil : pas de son).
+    let audioMix: AVAudioMix?
+    /// Ce qui oblige à reprendre la lecture depuis une nouvelle vidéo quand ça change.
+    let structure: Structure
+
+    struct Structure: Equatable {
+        var clips: [Clip] = []
+        var renderSize = CGSize.zero
+        var hasCamera = false
+        var audioTracks = 0
+    }
+}
+
 enum VideoRenderer {
     static let exportMaxSize: (CGFloat, CGFloat) = (3840, 2160)
     static let previewMaxSize: (CGFloat, CGFloat) = (1920, 1200)
 
-    /// Vidéo découpée (début / fin, son) + composition image par image.
-    static func makeComposition(_ doc: EditorDocument, maxSize: (CGFloat, CGFloat)) throws
-        -> (AVMutableComposition, AVMutableVideoComposition) {
+    /// Vidéo découpée (début / fin, passages, vitesses, son, webcam) + composition image par image.
+    static func makeComposition(_ doc: EditorDocument, maxSize: (CGFloat, CGFloat)) throws -> RenderComposition {
         guard let video = doc.video, let plan = VideoRenderPlan.make(doc, maxSize: maxSize) else {
             throw VideoError.compositionFailed
         }
@@ -191,14 +384,29 @@ enum VideoRenderer {
         guard !clips.isEmpty else { throw VideoError.compositionFailed }
 
         let composition = AVMutableComposition()
+        // L'orientation de la vidéo (téléphone tenu debout…) est appliquée par le moteur de rendu.
         guard let videoTrack = composition.addMutableTrack(withMediaType: .video,
                                                            preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw VideoError.compositionFailed
         }
-        videoTrack.preferredTransform = video.transform
-        let audioTracks: [(AVAssetTrack, AVMutableCompositionTrack)] = doc.muted ? [] : video.audioTracks.compactMap { source in
-            composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                .map { (source, $0) }
+
+        // Webcam : une deuxième piste vidéo, que le moteur de rendu pose en pastille.
+        var cameraTrack: AVMutableCompositionTrack?
+        if plan.camera != nil, doc.camera != nil {
+            cameraTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        }
+        let cameraOffset = CMTime(seconds: doc.recordingInfo?.cameraOffset ?? 0, preferredTimescale: 600)
+
+        // Son : une piste par piste de la vidéo, sauf celles dont le volume est à zéro.
+        var audioTracks: [(index: Int, track: AVMutableCompositionTrack, volume: Double)] = []
+        if !doc.muted {
+            for index in video.audioTracks.indices {
+                let volume = doc.audioVolume(forTrack: index)
+                guard volume > 0.001,
+                      let track = composition.addMutableTrack(withMediaType: .audio,
+                                                              preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+                audioTracks.append((index, track, volume))
+            }
         }
 
         var cursor = CMTime.zero
@@ -206,12 +414,27 @@ enum VideoRenderer {
             let range = CMTimeRange(start: CMTime(seconds: clip.start, preferredTimescale: 600),
                                     end: CMTime(seconds: min(clip.end, video.duration), preferredTimescale: 600))
             try videoTrack.insertTimeRange(range, of: video.videoTrack, at: cursor)
-            for (source, track) in audioTracks {
-                try track.insertTimeRange(range, of: source, at: cursor)
+            for audio in audioTracks {
+                // Une piste son peut commencer un peu après la vidéo ou finir un peu avant : on prend ce qu'elle a.
+                let available = range.intersection(video.audioTimeRanges[audio.index])
+                if available.duration > .zero {
+                    try audio.track.insertTimeRange(available, of: video.audioTracks[audio.index],
+                                                    at: cursor + (available.start - range.start))
+                }
+            }
+            if let cameraTrack, let camera = doc.camera {
+                // Le fichier de la caméra commence `cameraOffset` après celui de l'écran.
+                let wanted = CMTimeRange(start: range.start - cameraOffset, duration: range.duration)
+                let limits = CMTimeRange(start: .zero, duration: CMTime(seconds: camera.duration, preferredTimescale: 600))
+                let available = wanted.intersection(limits)
+                if available.duration > .zero {
+                    try cameraTrack.insertTimeRange(available, of: camera.videoTrack,
+                                                    at: cursor + (available.start - wanted.start))
+                }
             }
             var length = range.duration
             if abs(clip.speed - 1) > 0.001 {
-                // Accéléré ou ralenti : le passage est étiré sur sa nouvelle durée.
+                // Accéléré ou ralenti : le passage est étiré sur sa nouvelle durée (toutes les pistes à la fois).
                 let scaled = CMTime(seconds: range.duration.seconds / clip.speed, preferredTimescale: 600)
                 composition.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: scaled)
                 length = scaled
@@ -219,16 +442,41 @@ enum VideoRenderer {
             cursor = cursor + length
         }
 
-        let videoComposition = AVMutableVideoComposition(asset: composition) { request in
-            request.finish(with: plan.compose(request.sourceImage, at: request.compositionTime.seconds), context: nil)
-        }
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.customVideoCompositorClass = RenderCompositor.self
         videoComposition.renderSize = plan.renderSize
         if let info = doc.recordingInfo {
-            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, info.fps)))
-        } else if video.frameRate > 0 {
-            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, video.frameRate.rounded())))
+            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(min(max(info.fps, 1), 120)))
+        } else {
+            let rate = video.frameRate > 0 ? Double(video.frameRate.rounded()) : 30
+            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(min(max(rate, 1), 120)))
         }
-        return (composition, videoComposition)
+        // Les images composées sont rendues en Rec. 709 (voir `RenderCompositor`) : on l'annonce.
+        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        videoComposition.instructions = [
+            RenderInstruction(timeRange: CMTimeRange(start: .zero, duration: CMTimeMaximum(cursor, composition.duration)),
+                              plan: plan, screenTrackID: videoTrack.trackID, cameraTrackID: cameraTrack?.trackID)
+        ]
+
+        var audioMix: AVMutableAudioMix?
+        if !audioTracks.isEmpty {
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = audioTracks.map { audio -> AVAudioMixInputParameters in
+                let parameters = AVMutableAudioMixInputParameters(track: audio.track)
+                parameters.setVolume(Float(audio.volume), at: .zero)
+                // Passage accéléré ou ralenti : les voix gardent leur hauteur.
+                parameters.audioTimePitchAlgorithm = .spectral
+                return parameters
+            }
+            audioMix = mix
+        }
+
+        let structure = RenderComposition.Structure(clips: clips, renderSize: plan.renderSize,
+                                                    hasCamera: cameraTrack != nil, audioTracks: audioTracks.count)
+        return RenderComposition(composition: composition, videoComposition: videoComposition,
+                                 audioMix: audioMix, structure: structure)
     }
 
     /// Exporte en MP4. `progress` et `completion` sont appelés sur le fil principal.
@@ -241,14 +489,16 @@ enum VideoRenderer {
                        progress: @escaping (Double) -> Void,
                        completion: @escaping (Error?) -> Void) -> AVAssetExportSession? {
         do {
-            let (composition, videoComposition) = try makeComposition(doc, maxSize: size.maxSize)
-            guard let session = AVAssetExportSession(asset: composition, presetName: codec.preset) else {
+            let rendered = try makeComposition(doc, maxSize: size.maxSize)
+            guard let session = AVAssetExportSession(asset: rendered.composition, presetName: codec.preset) else {
                 throw VideoError.exportFailed("format non pris en charge sur ce Mac")
             }
             try? FileManager.default.removeItem(at: url)
             session.outputURL = url
             session.outputFileType = .mp4
-            session.videoComposition = videoComposition
+            session.videoComposition = rendered.videoComposition
+            session.audioMix = rendered.audioMix
+            session.audioTimePitchAlgorithm = .spectral
             session.shouldOptimizeForNetworkUse = true
 
             let timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { _ in
@@ -287,10 +537,12 @@ final class VideoPreviewController: NSWindowController, NSWindowDelegate {
 
     static func show(_ doc: EditorDocument) {
         do {
-            let (composition, videoComposition) = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize)
-            let item = AVPlayerItem(asset: composition)
-            item.videoComposition = videoComposition
-            let controller = VideoPreviewController(item: item, size: videoComposition.renderSize)
+            let rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize)
+            let item = AVPlayerItem(asset: rendered.composition)
+            item.videoComposition = rendered.videoComposition
+            item.audioMix = rendered.audioMix
+            item.audioTimePitchAlgorithm = .spectral
+            let controller = VideoPreviewController(item: item, size: rendered.videoComposition.renderSize)
             open.append(controller)
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)

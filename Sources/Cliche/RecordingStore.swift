@@ -63,6 +63,8 @@ enum RecordingStore {
     struct Contents {
         let folder: URL
         let videoURL: URL
+        /// Vidéo de la webcam, si l'enregistrement en a une.
+        let cameraURL: URL?
         let info: RecordingInfo
         let track: CursorTrack
         /// Montage enregistré lors d'une ouverture précédente.
@@ -75,8 +77,10 @@ enum RecordingStore {
         // Sans suivi de la souris l'enregistrement reste utilisable : pas de curseur, zooms manuels seulement.
         let track = (try? Data(contentsOf: folder.appendingPathComponent(RecordingFiles.cursor)))
             .flatMap { try? decoder.decode(CursorTrack.self, from: $0) } ?? .empty
+        let camera = folder.appendingPathComponent(RecordingFiles.camera)
         return Contents(folder: folder,
                         videoURL: folder.appendingPathComponent(RecordingFiles.video),
+                        cameraURL: info.cameraOffset != nil && FileManager.default.fileExists(atPath: camera.path) ? camera : nil,
                         info: info,
                         track: track,
                         edit: loadEdit(in: folder))

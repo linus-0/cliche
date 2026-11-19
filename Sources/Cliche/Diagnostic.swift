@@ -146,7 +146,7 @@ enum Diagnostic {
                          + "agrandissement ×\(String(format: "%.2f", motion.camera.state(at: middle).scale)) à \(String(format: "%.1f", middle)) s")
 
             if let frame = await video.frame(at: middle) {
-                let composed = plan.compose(CIImage(cgImage: frame), at: middle)
+                let composed = plan.compose(CIImage(cgImage: frame), at: middle, sourceIsOriented: true)
                 let rect = CGRect(origin: .zero, size: plan.renderSize)
                 if let image = CIContext().createCGImage(composed, from: rect) {
                     lines.append("Chaîne : image composée " + describe(image))

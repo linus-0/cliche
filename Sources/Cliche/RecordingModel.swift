@@ -86,14 +86,26 @@ struct RecordingInfo: Codable, Equatable {
     /// "display", "area" ou "window".
     var kind: String
     var createdAt: Date
+    /// Pistes son de la vidéo, dans l'ordre du fichier : `AudioTrackKind.system` (son du Mac) et / ou
+    /// `AudioTrackKind.microphone`. nil : enregistrement sans le son.
+    var audioTracks: [String]?
+    /// Retard du début du fichier de la caméra sur celui de l'écran, en secondes. nil : pas de caméra.
+    var cameraOffset: Double?
 
     /// Pixels par point (2 sur un écran Retina).
     var scale: Double { pointWidth > 0 ? Double(pixelWidth) / pointWidth : 1 }
 }
 
+enum AudioTrackKind {
+    static let system = "system"
+    static let microphone = "microphone"
+}
+
 /// Noms des fichiers d'un enregistrement (un dossier par enregistrement).
 enum RecordingFiles {
     static let video = "video.mov"
+    /// Vidéo de la webcam, si elle était allumée.
+    static let camera = "camera.mov"
     static let cursor = "cursor.json"
     static let info = "info.json"
     static let edit = "edit.json"
@@ -231,6 +243,57 @@ struct Clip: Codable, Equatable, Identifiable {
     var outputDuration: Double { max(0, end - start) / max(speed, 0.01) }
 }
 
+/// Volume des pistes son d'un enregistrement, de 0 (coupé) à 1,5.
+struct AudioSettings: Codable, Equatable {
+    var systemVolume = 1.0
+    var microphoneVolume = 1.0
+
+    func volume(for kind: String) -> Double {
+        kind == AudioTrackKind.microphone ? microphoneVolume : systemVolume
+    }
+}
+
+/// Pastille de la webcam, posée sur la vidéo au montage.
+struct CameraSettings: Codable, Equatable {
+    enum Corner: String, Codable, CaseIterable, Identifiable {
+        case bottomLeft, bottomRight, topLeft, topRight
+
+        var id: String { rawValue }
+        var isLeft: Bool { self == .bottomLeft || self == .topLeft }
+        var isTop: Bool { self == .topLeft || self == .topRight }
+
+        var title: String {
+            switch self {
+            case .bottomLeft: return "En bas à gauche"
+            case .bottomRight: return "En bas à droite"
+            case .topLeft: return "En haut à gauche"
+            case .topRight: return "En haut à droite"
+            }
+        }
+    }
+
+    enum Shape: String, Codable, CaseIterable, Identifiable {
+        case circle, rounded
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .circle: return "Ronde"
+            case .rounded: return "Carrée arrondie"
+            }
+        }
+    }
+
+    var visible = true
+    /// Côté de la pastille, en fraction du petit côté de la vidéo (de 0,12 à 0,45).
+    var size = 0.24
+    var corner = Corner.bottomLeft
+    var shape = Shape.circle
+    /// Image retournée comme dans un miroir : c'est ainsi qu'on a l'habitude de se voir.
+    var mirrored = true
+}
+
 struct RecordingEdit: Codable, Equatable {
     var zoom = ZoomSettings()
     var cursor = CursorSettings()
@@ -238,6 +301,23 @@ struct RecordingEdit: Codable, Equatable {
     var segments: [ZoomSegment] = []
     /// Dans l'ordre de la vidéo source, sans chevauchement.
     var clips: [Clip] = []
+    var audio = AudioSettings()
+    var camera = CameraSettings()
+}
+
+extension RecordingEdit {
+    /// Lecture tolérante : un montage enregistré par une version plus ancienne de l'app n'a pas
+    /// tous les réglages ; ceux qui manquent prennent leur valeur d'origine.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        zoom = try container.decodeIfPresent(ZoomSettings.self, forKey: .zoom) ?? ZoomSettings()
+        cursor = try container.decodeIfPresent(CursorSettings.self, forKey: .cursor) ?? CursorSettings()
+        segments = try container.decodeIfPresent([ZoomSegment].self, forKey: .segments) ?? []
+        clips = try container.decodeIfPresent([Clip].self, forKey: .clips) ?? []
+        audio = try container.decodeIfPresent(AudioSettings.self, forKey: .audio) ?? AudioSettings()
+        camera = try container.decodeIfPresent(CameraSettings.self, forKey: .camera) ?? CameraSettings()
+    }
 }
 
 // MARK: - Correspondance entre temps source et temps de sortie
