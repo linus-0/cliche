@@ -251,6 +251,7 @@ final class AppSettings: ObservableObject {
         static let customColors = "annotation.customColors"
         static let copyImageSize = "export.copyImageSize"
         static let copyVideoSize = "export.copyVideoSize"
+        static let videoQuality = "export.videoQuality"
         static let jpegQuality = "export.jpegQuality"
         static let afterCapture = "capture.after"
         static let historyLimit = "capture.historyLimit"
@@ -307,6 +308,10 @@ final class AppSettings: ObservableObject {
     @Published var copyVideoSize: VideoExportSize {
         didSet { defaults.set(copyVideoSize.rawValue, forKey: Keys.copyVideoSize) }
     }
+    /// Qualité des vidéos exportées (MP4) : le débit visé, donc le poids du fichier.
+    @Published var videoQuality: VideoExportQuality {
+        didSet { defaults.set(videoQuality.rawValue, forKey: Keys.videoQuality) }
+    }
     /// Qualité des JPEG, de 0,5 à 1.
     @Published var jpegQuality: Double {
         didSet { defaults.set(jpegQuality, forKey: Keys.jpegQuality) }
@@ -361,6 +366,7 @@ final class AppSettings: ObservableObject {
         customColors = (defaults.stringArray(forKey: Keys.customColors) ?? []).compactMap { RGBA(hexString: $0) }
         copyImageSize = ImageExportSize(rawValue: defaults.string(forKey: Keys.copyImageSize) ?? "") ?? .full
         copyVideoSize = VideoExportSize(rawValue: defaults.string(forKey: Keys.copyVideoSize) ?? "") ?? .p1080
+        videoQuality = VideoExportQuality(rawValue: defaults.string(forKey: Keys.videoQuality) ?? "") ?? .balanced
         let storedQuality = defaults.object(forKey: Keys.jpegQuality) as? Double ?? 0.9
         jpegQuality = min(max(storedQuality, 0.5), 1)
         afterCapture = AfterCapture(rawValue: defaults.string(forKey: Keys.afterCapture) ?? "") ?? .edit

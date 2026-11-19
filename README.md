@@ -199,7 +199,7 @@ Le compte à rebours (aucun, 3, 5 ou 10 secondes) et la cadence (30 ou 60 images
 ### Les quatre modes
 
 - **Écran entier** : l'écran où se trouve la souris.
-- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau. Il faut au moins 64 × 64 points.
+- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** ou le bouton **Démarrer** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau. Il faut au moins 64 × 64 points.
 - **Fenêtre** : clique sur la fenêtre. Elle seule est enregistrée, même si tu la déplaces.
 - **Page web** : la page du navigateur le plus en avant, sans onglets ni barre d'adresse. Ce mode demande l'autorisation Accessibilité.
 
@@ -226,6 +226,7 @@ Cliché n'enregistre pas le curseur dans l'image : il note à part sa position, 
 
 - La vidéo est écrite par fragments. Si l'app plante ou si le courant est coupé, l'enregistrement est récupéré au lancement suivant, aux dernières secondes près, et Cliché propose de l'ouvrir.
 - Quitter Cliché pendant un enregistrement termine d'abord le fichier.
+- Le Mac ne se met pas en veille tant qu'un enregistrement est en cours.
 - Le son et la caméra sont écrits dans leurs propres fichiers : un micro débranché en route ne fait pas perdre la vidéo de l'écran.
 - Si le micro ou la caméra demandés ne répondent pas au départ, Cliché te prévient au lieu de démarrer sans eux.
 - **Réglages › Enregistrement › Nettoyage automatique** : jamais (au départ), ou après 7, 30 ou 90 jours. Au lancement, les enregistrements plus vieux partent à la corbeille. Les vidéos que tu as exportées ne sont pas concernées.
@@ -291,6 +292,7 @@ Les onglets **Curseur**, **Son** et **Caméra** n'apparaissent que s'il y a de q
 - **Copier** (⌘C) : exporte en MP4 (H.264) et met le fichier dans le presse-papiers, à coller dans Slack, Mail ou le Finder. La définition se choisit dans **Réglages › Export › Vidéos copiées** (1080p au départ).
 - **Enregistrer…** (⌘S) : MP4 (H.264), compatible partout ; MP4 (HEVC), plus léger ; ou GIF animé. Pour un MP4, le menu **Taille** propose : maximale (jusqu'à 4K), 1080p ou 720p.
 - **Partager** : exporte la vidéo, puis ouvre le menu de partage de macOS.
+- **Qualité des MP4** : **Réglages › Export › Qualité des vidéos**. « Équilibrée » (au départ) donne environ 40 Mo par minute en 1080p à 30 images par seconde ; « Légère » la moitié, pour partager ; « Maximale » le double, pour garder le texte fin bien net.
 - Pendant un export, **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
 
 Bon à savoir :
@@ -333,7 +335,7 @@ Autre solution côté OBS : *Réglages › Sortie › Format d'enregistrement* e
 |---|---|
 | Général | Ouvrir Cliché à la connexion ; quoi faire après une capture ; fermer l'éditeur après une copie ; taille de l'historique ; mises à jour et version installée |
 | Raccourcis | Les six raccourcis globaux |
-| Export | Taille des images et des vidéos copiées ; qualité des JPEG |
+| Export | Taille des images et des vidéos copiées ; qualité des vidéos (MP4) ; qualité des JPEG |
 | Enregistrement | Compte à rebours ; cadence ; dossier des enregistrements ; nettoyage automatique |
 | Autorisations | L'état des quatre autorisations, avec un bouton pour chacune |
 
@@ -666,6 +668,7 @@ Sources/Cliche/
     RecordingRenderer.swift       Zoom, curseur et flou de mouvement, image par image
     VideoSource.swift             Lecture d'une vidéo : pistes, durée, images, bandes son
     VideoRenderer.swift           Composition image par image, aperçu, export MP4
+    VideoExporter.swift           Export MP4 au débit choisi (qualité légère, équilibrée, maximale)
     GIFExporter.swift             Export en GIF animé
     VideoConverter.swift          Conversion MKV/WebM/AVI → MP4 avec ffmpeg
     TemporaryFiles.swift          Nettoyage des fichiers de travail

@@ -125,6 +125,19 @@ private struct ExportSettingsTab: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            Section {
+                Picker("Qualité des vidéos", selection: $settings.videoQuality) {
+                    ForEach(VideoExportQuality.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+            } header: {
+                Text("Vidéo (MP4)")
+            } footer: {
+                Text("Plus la qualité est haute, plus le fichier est lourd. « Équilibrée » donne environ 40 Mo par minute en 1080p à 30 images par seconde ; « Légère » la moitié, « Maximale » le double. Les GIF ne sont pas concernés.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             Section("JPEG") {
                 LabeledContent("Qualité") {
                     HStack(spacing: 10) {

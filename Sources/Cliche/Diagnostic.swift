@@ -164,7 +164,7 @@ enum Diagnostic {
 
             let movie = folder.appendingPathComponent("export.mp4")
             let movieError: Error? = await withCheckedContinuation { continuation in
-                VideoRenderer.export(doc, to: movie, codec: .h264, progress: { _ in },
+                VideoExporter.export(doc, to: movie, codec: .h264, progress: { _ in },
                                      completion: { continuation.resume(returning: $0) })
             }
             if let movieError {
@@ -289,7 +289,7 @@ enum Diagnostic {
             lines.append("Éditeur : \(doc.soundtracks.count) bande(s) son, caméra \(doc.camera == nil ? "absente" : "présente")")
             let movie = folder.appendingPathComponent("export.mp4")
             let failure: Error? = await withCheckedContinuation { continuation in
-                VideoRenderer.export(doc, to: movie, codec: .h264, size: .p1080, progress: { _ in },
+                VideoExporter.export(doc, to: movie, codec: .h264, size: .p1080, progress: { _ in },
                                      completion: { continuation.resume(returning: $0) })
             }
             if let failure {

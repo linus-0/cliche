@@ -432,14 +432,39 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         guard doc.exportProgress == nil else { return }
         player?.stop()
         doc.exportProgress = 0
-        let session = VideoRenderer.export(doc, to: url, codec: codec, size: size, progress: { [weak self] value in
-            self?.doc.exportProgress = value
-        }, completion: { [weak self] error in
+        let finish: (Error?) -> Void = { [weak self] error in
             self?.cancelCurrentExport = nil
             self?.doc.exportProgress = nil
             completion(error)
+        }
+        let progress: (Double) -> Void = { [weak self] value in
+            // Après la fin (ou une annulation), plus rien ne doit rallumer la barre d'avancement.
+            guard let self, self.doc.exportProgress != nil else { return }
+            self.doc.exportProgress = value
+        }
+        // Encodage au débit choisi dans Réglages › Export.
+        let task = VideoExporter.export(doc, to: url, codec: codec, size: size, quality: AppSettings.shared.videoQuality,
+                                        progress: progress, completion: { [weak self] error in
+            guard let self, let error, !Self.isCancellation(error) else {
+                finish(error)
+                return
+            }
+            // L'encodage réglé a échoué : plutôt que de laisser sans fichier, on laisse macOS encoder à sa
+            // façon (fichier plus lourd). La raison de l'échec reste visible dans le rapport de diagnostic.
+            NSLog("Cliché : export au débit choisi en échec (%@) ; nouvel essai avec l'export de macOS", error.localizedDescription)
+            self.doc.exportProgress = 0
+            let session = VideoRenderer.export(self.doc, to: url, codec: codec, size: size,
+                                               progress: progress, completion: finish)
+            self.cancelCurrentExport = session.map { session in { session.cancelExport() } }
         })
-        cancelCurrentExport = session.map { session in { session.cancelExport() } }
+        if doc.exportProgress != nil, cancelCurrentExport == nil {
+            cancelCurrentExport = task.map { task in { task.cancel() } }
+        }
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if case VideoError.cancelled = error { return true }
+        return false
     }
 
     /// Durée de la vidéo qui serait exportée, en secondes.
