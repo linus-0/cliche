@@ -473,7 +473,7 @@ Onglet **Secrets**, un secret par ligne :
 | `NOTARY_TEAM_ID` | L'identifiant de l'équipe (`ABCDE12345`) |
 | `NOTARY_PASSWORD` | Le « mot de passe pour app » créé sur account.apple.com |
 
-Onglet **Variables**, facultatif : `UPDATE_FEED_URL`, l'adresse du fichier de mise à jour (point 5).
+Onglet **Variables**, facultatif : `UPDATE_FEED_URL`, l'adresse du fichier de mise à jour, et `DOWNLOAD_URL`, l'adresse où l'équipe télécharge le .dmg (point 5).
 
 Pour préparer le premier secret, ton ami exporte son certificat en .p12 depuis l'app Trousseaux d'accès de son Mac, puis copie sa version base64 dans le presse-papiers :
 
@@ -515,7 +515,7 @@ Pour publier une mise à jour :
 
 1. Fabrique la nouvelle version : tu obtiens le .dmg et `version.json`.
 2. Dépose le .dmg là où tes collègues peuvent le télécharger.
-3. Dans `version.json`, remplis `url` (l'adresse du .dmg ou de sa page) et `notes`. `release.sh` remplit `url` tout seul si tu lui donnes `DOWNLOAD_URL` ; le workflow GitHub le laisse vide.
+3. Dans `version.json`, remplis `url` (l'adresse du .dmg ou de sa page) et `notes`. `release.sh` remplit `url` tout seul si tu lui donnes `DOWNLOAD_URL` (sur GitHub : la variable `DOWNLOAD_URL` du point 4).
 4. Dépose `version.json` à l'adresse de `UPDATE_FEED_URL`.
 
 L'adresse de `UPDATE_FEED_URL` doit être lisible sans mot de passe : l'app n'envoie aucun identifiant. Un fichier rangé dans un dépôt GitHub privé ne convient donc pas.
@@ -538,7 +538,7 @@ Pour publier la version 2.1.0 :
 
 Bon à savoir :
 - c'est l'étiquette qui déclenche la *release* ; elle doit commencer par `v` ;
-- rien ne vérifie que l'étiquette correspond au fichier `VERSION` : mets d'abord le bon numéro dans `VERSION` ;
+- l'étiquette doit correspondre au fichier `VERSION` (`v2.1.0` pour `2.1.0`), sinon la fabrication s'arrête avec un message : mets d'abord le bon numéro dans `VERSION` ;
 - pousser une modification de `VERSION` sans étiquette fabrique une image disque (point 1), mais pas de *release*.
 
 ---

@@ -12,7 +12,8 @@
 #   NOTARY_APPLE_ID              identifiant Apple du compte développeur
 #   NOTARY_TEAM_ID               identifiant de l'équipe (ABCDE12345)
 #   NOTARY_PASSWORD              « mot de passe pour app » créé sur account.apple.com
-# Variable facultative (onglet Variables) : UPDATE_FEED_URL, l'adresse du fichier de mise à jour.
+# Variables facultatives (onglet Variables) : UPDATE_FEED_URL, l'adresse du fichier de mise à jour ;
+# DOWNLOAD_URL, l'adresse où l'équipe télécharge le .dmg (écrite dans version.json).
 name: Version à distribuer
 
 on:
@@ -39,10 +40,20 @@ jobs:
     env:
       HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
       UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
+      DOWNLOAD_URL: ${{ vars.DOWNLOAD_URL }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # tout l'historique : le numéro de build est le nombre de commits
+
+      - name: Étiquette et numéro de version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION_FILE="$(tr -d '[:space:]' < VERSION)"
+          if [ "${GITHUB_REF_NAME#v}" != "$VERSION_FILE" ]; then
+            echo "::error::L'étiquette $GITHUB_REF_NAME ne correspond pas au fichier VERSION ($VERSION_FILE). Corrige VERSION ou l'étiquette."
+            exit 1
+          fi
 
       - name: Certificat de signature
         if: env.HAS_CERTIFICATE == 'true'
