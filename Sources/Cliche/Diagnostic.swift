@@ -98,6 +98,9 @@ enum Diagnostic {
         report.append("--- Enregistrement vidéo")
         report += await RecordingSelfTest.run()
         save()
+        report.append("--- Pause, son et caméra")
+        report += await mediaRecording()
+        save()
         report += await recordingPipeline()
         save()
         report.append(await webPageRecording())
@@ -188,6 +191,150 @@ enum Diagnostic {
             lines.append("Chaîne : échec — \(error.localizedDescription)")
         }
         return lines
+    }
+
+    /// Enregistre l'écran principal quatre secondes, dont une de pause, avec le son du Mac et — s'ils sont
+    /// autorisés — le micro et la caméra ; puis vérifie les fichiers obtenus, leur durée, leur décalage,
+    /// et l'export de l'ensemble. Rien n'est gardé : le dossier est supprimé à la fin.
+    @MainActor
+    private static func mediaRecording() async -> [String] {
+        var lines: [String] = []
+        func seconds(_ value: Double) -> String { String(format: "%.2f s", value) }
+
+        // Ce qui est autorisé et branché. Sans autorisation, on ne demande rien : le test se fait sans.
+        var microphone: AVCaptureDevice?
+        var camera: AVCaptureDevice?
+        for (type, label) in [(AVMediaType.audio, "Micro"), (AVMediaType.video, "Caméra")] {
+            let devices = type == .audio ? MediaDevices.microphones() : MediaDevices.cameras()
+            let names = devices.map { "« \($0.localizedName) »" }.joined(separator: ", ")
+            guard MediaPermission.isGranted(type) else {
+                lines.append("\(label) : pas autorisé (non testé) ; appareils vus : \(devices.isEmpty ? "aucun" : names)")
+                continue
+            }
+            let chosen = type == .audio ? MediaDevices.microphone(id: nil) : MediaDevices.camera(id: nil)
+            if type == .audio { microphone = chosen } else { camera = chosen }
+            lines.append("\(label) : autorisé ; appareils : \(devices.isEmpty ? "aucun" : names) ; "
+                         + "utilisé : \(chosen.map { "« \($0.localizedName) »" } ?? "aucun")")
+        }
+
+        var media: MediaCapture?
+        if microphone != nil || camera != nil {
+            do {
+                let capture = try MediaCapture(microphone: microphone, camera: camera)
+                await capture.start()
+                media = capture
+            } catch {
+                lines.append("PROBLÈME — micro / caméra impossibles à mettre en route : \(error.localizedDescription)")
+            }
+        }
+        defer { media?.stop() }
+        let options = RecordingOptions(systemAudio: true, microphone: media?.hasMicrophone ?? false,
+                                       camera: media?.hasCamera ?? false)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cliche-diag-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            let recorder = ScreenRecorder(target: .display(CGMainDisplayID()), folder: folder, options: options, media: media)
+            try await recorder.start()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let paused = recorder.pause()
+            let counterAtPause = recorder.elapsed
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            let counterDuringPause = recorder.elapsed
+            let resumed = recorder.resume()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let result = try await recorder.stop()
+
+            // Quatre secondes écoulées, dont une de pause : la vidéo doit en durer trois.
+            let duration = result.info.duration
+            let frozen = abs(counterDuringPause - counterAtPause) < 0.15
+            let line = "Pause : vidéo de \(seconds(duration)) pour 4 s écoulées dont 1 s de pause (attendu : environ 3 s) ; "
+                + "pause \(paused ? "acceptée" : "REFUSÉE"), reprise \(resumed ? "acceptée" : "REFUSÉE"), "
+                + "compteur \(frozen ? "arrêté" : "NON arrêté") pendant la pause"
+            lines.append(paused && resumed && frozen && abs(duration - 3) < 0.5 ? line : "PROBLÈME — " + line)
+
+            // Les bandes son : chacune dans son fichier, de la durée de la vidéo, calée à quelques centièmes.
+            var expected = [AudioTrackKind.system]
+            if options.microphone { expected.append(AudioTrackKind.microphone) }
+            for kind in expected {
+                let name = AudioTrackKind.title(kind)
+                guard let file = result.info.audio?.first(where: { $0.kind == kind }) else {
+                    lines.append("PROBLÈME — \(name) : aucun fichier son n'a été écrit")
+                    continue
+                }
+                guard let sound = await soundSummary(folder.appendingPathComponent(file.file)) else {
+                    lines.append("PROBLÈME — \(name) : \(file.file) est illisible")
+                    continue
+                }
+                let line = "\(name) : \(file.file), \(seconds(sound.duration)), décalage \(seconds(file.offset)), "
+                    + "niveau maximal \(String(format: "%.3f", sound.peak))"
+                    + (sound.peak < 0.0005 ? " (silence : normal si rien ne jouait ou si personne ne parlait)" : "")
+                lines.append(abs(sound.duration - duration) < 0.6 && abs(file.offset) < 0.5 ? line : "PROBLÈME — " + line)
+            }
+
+            // La caméra.
+            if options.camera {
+                if let offset = result.info.cameraOffset,
+                   let (video, _) = try? await VideoSource.load(url: folder.appendingPathComponent(RecordingFiles.camera)) {
+                    let line = "Caméra : \(RecordingFiles.camera), \(Int(video.orientedSize.width)) × \(Int(video.orientedSize.height)) px, "
+                        + "\(seconds(video.duration)), \(Int(video.frameRate.rounded())) images/s, décalage \(seconds(offset))"
+                    lines.append(abs(video.duration - duration) < 0.8 && abs(offset) < 1 ? line : "PROBLÈME — " + line)
+                } else {
+                    lines.append("PROBLÈME — Caméra : aucun fichier vidéo lisible n'a été écrit")
+                }
+            }
+
+            // Toute la chaîne : ouverture dans l'éditeur (webcam et bandes son comprises), puis export.
+            let doc = try await EditorDocument.recording(in: result.folder)
+            lines.append("Éditeur : \(doc.soundtracks.count) bande(s) son, caméra \(doc.camera == nil ? "absente" : "présente")")
+            let movie = folder.appendingPathComponent("export.mp4")
+            let failure: Error? = await withCheckedContinuation { continuation in
+                VideoRenderer.export(doc, to: movie, codec: .h264, size: .p1080, progress: { _ in },
+                                     completion: { continuation.resume(returning: $0) })
+            }
+            if let failure {
+                lines.append("PROBLÈME — export avec le son : \(failure.localizedDescription)")
+            } else {
+                let asset = AVURLAsset(url: movie)
+                let exported = (try? await asset.load(.duration).seconds) ?? 0
+                let tracks = (try? await asset.loadTracks(withMediaType: .audio).count) ?? 0
+                let size = (try? movie.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let line = "Export avec le son : \(seconds(exported)), \(tracks) piste(s) son, \(size / 1024) Ko"
+                lines.append(tracks >= 1 && abs(exported - duration) < 0.3 ? line : "PROBLÈME — " + line)
+            }
+        } catch {
+            lines.append("PROBLÈME — enregistrement avec pause et son : \(error.localizedDescription)")
+        }
+        return lines
+    }
+
+    /// Durée et plus grande amplitude (de 0 à 1) de la piste son d'un fichier ; nil s'il n'en a pas de lisible.
+    private static func soundSummary(_ url: URL) async -> (duration: Double, peak: Float)? {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
+              let range = try? await track.load(.timeRange),
+              let reader = try? AVAssetReader(asset: asset) else { return nil }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+        var peak: Float = 0
+        while let sample = output.copyNextSampleBuffer() {
+            guard let block = sample.dataBuffer else { continue }
+            var values = [Float](repeating: 0, count: CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size)
+            guard !values.isEmpty else { continue }
+            let status = values.withUnsafeMutableBytes { bytes in
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: bytes.baseAddress!)
+            }
+            if status == noErr { peak = max(peak, values.map { abs($0) }.max() ?? 0) }
+        }
+        return (range.duration.seconds, peak)
     }
 
     /// Enregistre 1,5 s de la page du navigateur le plus en avant et vérifie la taille de la vidéo.

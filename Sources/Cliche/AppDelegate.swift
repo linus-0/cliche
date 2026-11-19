@@ -722,8 +722,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = "Créer un rapport de diagnostic ?"
         alert.informativeText = """
-        Cliché va se tester pendant une trentaine de secondes : autorisations, capture de chaque écran, \
-        éditeur, page web, enregistrement vidéo. Des fenêtres d'essai vont s'ouvrir un instant.
+        Cliché va se tester pendant une quarantaine de secondes : autorisations, capture de chaque écran, \
+        éditeur, page web, enregistrement vidéo, pause, son. Des fenêtres d'essai vont s'ouvrir un instant ; \
+        si tu as autorisé le micro et la caméra, ils s'allument quelques secondes.
 
         Le rapport est un fichier texte (des mesures, aucune image). Il sera rangé sur le Bureau et montré \
         dans le Finder : c'est ce fichier qu'il faut envoyer si quelque chose ne marche pas.
