@@ -84,6 +84,8 @@ final class EditorDocument: ObservableObject {
     @Published var trimStart: Double = 0
     @Published var trimEnd: Double = 0
     @Published var muted = false
+    /// Éditeur vidéo : aperçu du résultat, ou annotation de l'image arrêtée.
+    @Published var videoMode = VideoMode.preview
     /// Progression d'un export vidéo en cours (nil sinon).
     @Published var exportProgress: Double?
     private var frameTask: Task<Void, Never>?
@@ -173,9 +175,18 @@ final class EditorDocument: ObservableObject {
     private var toastToken = 0
     private static let ciContext = CIContext(options: nil)
 
-    convenience init(video: VideoSource, firstFrame: CGImage) {
-        self.init(image: firstFrame, pixelScale: video.guessedPixelScale, video: video)
-        self.trimEnd = video.duration
+    /// Vidéo ouverte ou déposée. Elle se monte comme un enregistrement (coupes, vitesses, zooms posés
+    /// à la main, annotations) ; il lui manque seulement la souris, donc les zooms automatiques.
+    convenience init(video: VideoSource, firstFrame: CGImage, defaults: UserDefaults = .standard) {
+        let scale = Double(video.guessedPixelScale)
+        let rate = video.frameRate > 0 ? Double(video.frameRate.rounded()) : 30
+        let info = RecordingInfo(pixelWidth: Int(video.orientedSize.width), pixelHeight: Int(video.orientedSize.height),
+                                 pointWidth: Double(video.orientedSize.width) / scale,
+                                 pointHeight: Double(video.orientedSize.height) / scale,
+                                 duration: video.duration, fps: Int(min(max(rate, 1), 120)),
+                                 kind: RecordingInfo.importedKind, createdAt: Date())
+        self.init(video: video, firstFrame: firstFrame, info: info, track: .empty, folder: nil,
+                  edit: RecordingEdit(), defaults: defaults)
     }
 
     /// Enregistrement d'écran fait par Cliché. `edit` : montage sauvegardé lors d'une ouverture précédente.
@@ -216,9 +227,15 @@ final class EditorDocument: ObservableObject {
                 soundtracks.append(soundtrack)
             }
         }
-        return EditorDocument(video: video, firstFrame: firstFrame, info: contents.info, track: contents.track,
-                              folder: folder, edit: contents.edit, camera: camera, soundtracks: soundtracks,
-                              defaults: defaults)
+        let doc = EditorDocument(video: video, firstFrame: firstFrame, info: contents.info, track: contents.track,
+                                 folder: folder, edit: contents.edit, camera: camera, soundtracks: soundtracks,
+                                 defaults: defaults)
+        // Annotations, recadrage et cadre tels qu'on les avait laissés.
+        if let frame = RecordingStore.loadFrame(in: folder) {
+            doc.apply(frame)
+            doc.savedFrame = frame
+        }
+        return doc
     }
 
     /// - Parameter defaults: où retenir le cadre et le style d'annotation pour la capture suivante.
@@ -275,8 +292,47 @@ final class EditorDocument: ObservableObject {
         )
     }
 
+    // MARK: - Éditeur vidéo
+
+    /// Dans l'éditeur d'une vidéo : on regarde le résultat, ou on dessine sur l'image arrêtée.
+    enum VideoMode: Hashable {
+        /// Lecture de la vidéo montée, telle qu'elle sera exportée.
+        case preview
+        /// Outils d'annotation sur l'image où se trouve la tête de lecture.
+        case annotate
+    }
+
+    /// Instant de la vidéo montée (celui qu'affiche la ligne de temps) pour un instant de la vidéo d'origine.
+    func displayTime(forSource time: Double) -> Double {
+        recording?.timeline.nearestOutputTime(source: time) ?? max(0, time - trimStart)
+    }
+
+    /// Dernier état (annotations, recadrage, cadre) écrit dans le dossier de l'enregistrement.
+    fileprivate var savedFrame: CaptureState?
+
+    /// Garde avec l'enregistrement ses annotations, son recadrage et son cadre, s'ils ont changé.
+    private func saveFrameIfNeeded() {
+        guard let recordingFolder else { return }
+        let frame = captureState()
+        guard frame != savedFrame else { return }
+        // Rien à garder tant que rien n'a été annoté, recadré, ni habillé autrement qu'à l'ouverture.
+        if savedFrame == nil, frame.annotations.isEmpty, frame.crop == .zero, frame.style == openingStyle { return }
+        savedFrame = frame
+        RecordingStore.save(frame, in: recordingFolder)
+    }
+
+    /// Cadre qu'avait la vidéo à l'ouverture de l'éditeur (celui des réglages par défaut du moment).
+    private var openingStyle: FrameStyle?
+
     /// Sauvegarde le montage peu après chaque changement, et retient les réglages pour la prochaine fois.
     private func observeRecording(_ state: RecordingEditorState) {
+        if recordingFolder != nil {
+            openingStyle = style
+            objectWillChange
+                .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in self?.saveFrameIfNeeded() }
+                .store(in: &recordingObservers)
+        }
         state.$edit
             .dropFirst()
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
@@ -288,8 +344,7 @@ final class EditorDocument: ObservableObject {
             .store(in: &recordingObservers)
     }
 
-    /// Volume d'une bande son : celui réglé au montage pour le son du Mac et le micro d'un enregistrement,
-    /// 1 pour le son d'une vidéo importée.
+    /// Volume d'une bande son, tel que réglé au montage (son du Mac, micro, ou son de la vidéo importée).
     func audioVolume(for soundtrack: Soundtrack) -> Double {
         guard let recording else { return 1 }
         return max(0, recording.edit.audio.volume(for: soundtrack.kind))
@@ -304,6 +359,7 @@ final class EditorDocument: ObservableObject {
     func saveRecordingEdit() {
         guard let recording, let recordingFolder else { return }
         RecordingStore.save(recording.edit, in: recordingFolder)
+        saveFrameIfNeeded()
     }
 
     // MARK: - Recadrage

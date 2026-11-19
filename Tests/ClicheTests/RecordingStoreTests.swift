@@ -277,3 +277,51 @@ private func writeRecording(in folder: URL, track: CursorTrack?) throws {
     let rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.exportMaxSize)
     #expect(rendered.structure.hasCamera && rendered.structure.audioTracks == 1)
 }
+
+@MainActor
+@Test func annotationsRecadrageEtCadreGardesAvecLEnregistrement() async throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let name = "cliche-tests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+
+    let folder = try RecordingStore.newFolder(in: base)
+    try await makeMovie(at: folder.appendingPathComponent(RecordingFiles.video), frames: 30)
+    let info = RecordingInfo(pixelWidth: 320, pixelHeight: 200, pointWidth: 320, pointHeight: 200, duration: 1, fps: 30,
+                             kind: "display", createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+    try RecordingStore.write(info, CursorTrack(), in: folder)
+
+    // Ouvert puis refermé sans rien toucher : rien n'est écrit, le cadre restera celui des réglages du moment.
+    let untouched = try await EditorDocument.recording(in: folder, defaults: defaults)
+    untouched.saveRecordingEdit()
+    #expect(RecordingStore.loadFrame(in: folder) == nil)
+
+    // Annoté, recadré, habillé autrement : tout est gardé dans le dossier de l'enregistrement.
+    let doc = try await EditorDocument.recording(in: folder, defaults: defaults)
+    doc.annotations = [Annotation(kind: .redact, rect: CGRect(x: 100, y: 60, width: 80, height: 40), color: RGBA.redaction,
+                                  size: 1, filled: false, start: 0.2, end: 0.8)]
+    doc.setCrop(CropInsets(top: 10, left: 20, bottom: 0, right: 0))
+    doc.updateStyle("marge") { $0.padding = 33 }
+    doc.updateStyle("fond") { $0.background = .gradient(4) }
+    doc.saveRecordingEdit()
+    let saved = try #require(RecordingStore.loadFrame(in: folder))
+    #expect(saved.crop == CropInsets(top: 10, left: 20, bottom: 0, right: 0))
+    #expect(saved.style.padding == 33 && saved.style.background == .gradient(4))
+    // Dans le fichier, les annotations sont dans le repère de la vidéo entière (avant recadrage).
+    #expect(saved.annotations.first?.rect == CGRect(x: 100, y: 60, width: 80, height: 40))
+    #expect(saved.annotations.first?.start == 0.2 && saved.annotations.first?.end == 0.8)
+
+    // Rouvert plus tard, avec d'autres réglages par défaut : on retrouve l'enregistrement tel qu'on l'a laissé.
+    let otherName = "cliche-tests-\(UUID().uuidString)"
+    let others = UserDefaults(suiteName: otherName)!
+    defer { others.removePersistentDomain(forName: otherName) }
+    let reopened = try await EditorDocument.recording(in: folder, defaults: others)
+    #expect(reopened.cropInsets == doc.cropInsets)
+    #expect(reopened.annotations == doc.annotations)
+    #expect(reopened.padding == 33 && reopened.background == .gradient(4))
+    // Le cadre retrouvé ne devient pas celui des prochaines captures.
+    #expect(others.object(forKey: "style.padding") == nil)
+    // Et rien n'est à annuler à l'ouverture.
+    #expect(!reopened.canUndo)
+}

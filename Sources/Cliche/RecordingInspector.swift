@@ -20,9 +20,16 @@ enum RecordingInspectorTab: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Les onglets utiles pour un enregistrement : le dernier n'apparaît que s'il a du son ou une webcam.
-    static func available(hasSound: Bool, hasCamera: Bool) -> [RecordingInspectorTab] {
-        hasSound || hasCamera ? allCases : [.zooms, .cursor, .frame]
+    /// Les onglets utiles pour une vidéo : celui du curseur seulement si la souris a été suivie
+    /// (enregistrement de Cliché), le dernier seulement s'il y a du son ou une webcam.
+    static func available(hasCursor: Bool = true, hasSound: Bool, hasCamera: Bool) -> [RecordingInspectorTab] {
+        allCases.filter { tab in
+            switch tab {
+            case .cursor: return hasCursor
+            case .media: return hasSound || hasCamera
+            default: return true
+            }
+        }
     }
 
     /// Nom du dernier onglet, selon ce que l'enregistrement contient.
@@ -40,9 +47,9 @@ struct RecordingInspector: View {
     @AppStorage("inspector.recordingTab") private var storedTab = RecordingInspectorTab.zooms.rawValue
 
     var body: some View {
-        let hasSound = doc.hasSoundtrack(AudioTrackKind.system) || doc.hasSoundtrack(AudioTrackKind.microphone)
+        let hasSound = !doc.soundtracks.isEmpty
         let hasCamera = doc.camera != nil
-        let tabs = RecordingInspectorTab.available(hasSound: hasSound, hasCamera: hasCamera)
+        let tabs = RecordingInspectorTab.available(hasCursor: state.hasCursor, hasSound: hasSound, hasCamera: hasCamera)
         // L'onglet retenu peut ne pas exister pour cet enregistrement (pas de son ni de webcam).
         let stored = RecordingInspectorTab(rawValue: storedTab) ?? .zooms
         let tab = tabs.contains(stored) ? stored : .zooms
@@ -138,8 +145,12 @@ struct MediaInspectorSection: View {
     var body: some View {
         let hasMicrophone = doc.hasSoundtrack(AudioTrackKind.microphone)
         let hasSystem = doc.hasSoundtrack(AudioTrackKind.system)
-        if hasMicrophone || hasSystem {
+        let hasVideoSound = doc.hasSoundtrack(AudioTrackKind.video)
+        if hasMicrophone || hasSystem || hasVideoSound {
             InspectorSection("Son") {
+                if hasVideoSound {
+                    VolumeRow(title: "Son de la vidéo", symbol: "speaker.wave.2.fill", value: volume(\.videoVolume, key: "son-video"))
+                }
                 if hasMicrophone {
                     VolumeRow(title: "Micro", symbol: "mic.fill", value: volume(\.microphoneVolume, key: "micro"))
                 }

@@ -96,6 +96,10 @@ struct RecordingInfo: Codable, Equatable {
 
     /// Pixels par point (2 sur un écran Retina).
     var scale: Double { pointWidth > 0 ? Double(pixelWidth) / pointWidth : 1 }
+
+    /// `kind` d'une vidéo qui ne vient pas d'un enregistrement de Cliché (fichier ouvert ou déposé).
+    static let importedKind = "import"
+    var isImported: Bool { kind == Self.importedKind }
 }
 
 enum AudioTrackKind {
@@ -162,6 +166,8 @@ enum RecordingFiles {
     static let journal = "souris-en-cours.jsonl"
     /// Vignette affichée dans la fenêtre des enregistrements.
     static let thumbnail = "vignette.jpg"
+    /// Annotations, recadrage et cadre (voir `CaptureState`), gardés avec l'enregistrement.
+    static let frame = "cadre.json"
 }
 
 /// Écrit au début d'un enregistrement, retiré à la fin. S'il est encore là au lancement de l'app,
@@ -403,17 +409,30 @@ struct Clip: Codable, Equatable, Identifiable {
     var outputDuration: Double { max(0, end - start) / max(speed, 0.01) }
 }
 
-/// Volume des pistes son d'un enregistrement, de 0 (coupé) à 1,5.
+/// Volume des bandes son du montage, de 0 (coupé) à 1,5.
 struct AudioSettings: Codable, Equatable {
     var systemVolume = 1.0
     var microphoneVolume = 1.0
+    /// Le son d'une vidéo importée.
+    var videoVolume = 1.0
 
     func volume(for kind: String) -> Double {
         switch kind {
         case AudioTrackKind.microphone: return microphoneVolume
         case AudioTrackKind.system: return systemVolume
-        default: return 1
+        default: return videoVolume
         }
+    }
+}
+
+extension AudioSettings {
+    /// Lecture tolérante : un réglage absent du fichier (version plus ancienne) prend sa valeur d'origine.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        systemVolume = try container.decodeIfPresent(Double.self, forKey: .systemVolume) ?? 1
+        microphoneVolume = try container.decodeIfPresent(Double.self, forKey: .microphoneVolume) ?? 1
+        videoVolume = try container.decodeIfPresent(Double.self, forKey: .videoVolume) ?? 1
     }
 }
 
@@ -456,6 +475,19 @@ struct CameraSettings: Codable, Equatable {
     var shape = Shape.circle
     /// Image retournée comme dans un miroir : c'est ainsi qu'on a l'habitude de se voir.
     var mirrored = true
+}
+
+extension CameraSettings {
+    /// Lecture tolérante : un réglage absent du fichier (version plus ancienne) prend sa valeur d'origine.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        visible = try container.decodeIfPresent(Bool.self, forKey: .visible) ?? true
+        size = try container.decodeIfPresent(Double.self, forKey: .size) ?? 0.24
+        corner = try container.decodeIfPresent(Corner.self, forKey: .corner) ?? .bottomLeft
+        shape = try container.decodeIfPresent(Shape.self, forKey: .shape) ?? .circle
+        mirrored = try container.decodeIfPresent(Bool.self, forKey: .mirrored) ?? true
+    }
 }
 
 struct RecordingEdit: Codable, Equatable {

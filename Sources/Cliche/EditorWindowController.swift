@@ -15,6 +15,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
     private var historyObserver: AnyCancellable?
+    private var modeObserver: AnyCancellable?
     /// Fichiers déposés sur la fenêtre : ils s'ouvrent chacun dans un nouvel éditeur.
     var onOpenFiles: (([URL]) -> Void)?
 
@@ -27,7 +28,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         super.init(window: window)
 
         window.title = "Cliché"
-        if let info = document.recordingInfo, let video = document.video {
+        if let info = document.recordingInfo, !info.isImported, let video = document.video {
             window.title = "Cliché — \(document.recordingFolder?.lastPathComponent ?? "Enregistrement")"
             window.subtitle = "\(info.pixelWidth) × \(info.pixelHeight) px · \(formatTime(video.duration))"
         } else if let video = document.video {
@@ -44,6 +45,15 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             player = RecordingPlayerController(doc: document, state: state)
             installKeyMonitor(state: state)
             installTimelineScrollMonitor(state: state)
+            // Mode « Annoter » : la lecture s'arrête, et l'image à annoter est celle de la tête de lecture.
+            modeObserver = document.$videoMode.combineLatest(state.$currentTime)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak state] mode, time in
+                    guard let self, let state, mode == .annotate else { return }
+                    if state.isPlaying { state.togglePlay() }
+                    let source = state.timeline.sourceTime(output: time)
+                    if abs(self.doc.currentTime - source) > 0.0005 { self.doc.seek(to: source) }
+                }
         }
         // Une capture gardée dans l'historique y est mise à jour peu après chaque changement.
         if document.historyID != nil, document.video == nil {
@@ -54,7 +64,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         var root = EditorView(doc: document,
                               onCopy: { [weak self] in self?.copyImage() },
                               onSave: { [weak self] in self?.saveAs() },
-                              onPreview: { [weak self] in self?.showPreview() },
                               onCancelExport: { [weak self] in self?.cancelExport() },
                               player: player)
         root.onCopyText = { [weak self] in self?.clicheCopyText(nil) }
@@ -90,7 +99,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let screen = targetScreen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let layout = doc.layout()
         let width = layout.size.width / doc.pixelScale + 54 + 268 + 64
-        let bar: CGFloat = doc.recording != nil ? EditorView.recordingTimelineHeight : (doc.video == nil ? 0 : 60)
+        let bar = EditorView.timelineHeight(for: doc)
         let height = layout.size.height / doc.pixelScale + 48 + 64 + bar
         return NSSize(width: min(max(width, 980), screen.width * 0.92),
                       height: min(max(height, 620), screen.height * 0.92))
@@ -104,6 +113,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         scrollMonitor = nil
         historyObserver = nil
+        modeObserver = nil
         saveToHistory(withThumbnail: true)
         doc.saveRecordingEdit()
         onClose?(self)
@@ -117,11 +127,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         CaptureHistory.shared.save(doc.captureState(), thumbnail: thumbnail, for: id)
     }
 
-    /// Raccourcis de l'éditeur d'enregistrement : Espace (lecture), C (couper), Suppr, flèches (image par image).
+    /// Raccourcis de l'éditeur vidéo, en mode « Aperçu » : Espace (lecture), C (couper), Suppr, flèches
+    /// (image par image). En mode « Annoter », le clavier est aux outils de dessin.
     private func installKeyMonitor(state: RecordingEditorState) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak state] event in
             guard let self, let state, let window = self.window, event.window === window,
                   window.attachedSheet == nil, self.doc.exportProgress == nil, !self.doc.isCropping,
+                  self.doc.videoMode == .preview,
                   !(window.firstResponder is NSText),
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
             // Flèche : une image de l'enregistrement (1/30 ou 1/60 s) ; avec Maj : une seconde.
@@ -165,7 +177,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             let location = event.locationInWindow
             let side: CGFloat = 14
             let width = window.frame.width - EditorView.inspectorWidth - side * 2
-            guard width > 1, location.y >= 0, location.y <= EditorView.recordingTimelineHeight,
+            guard width > 1, location.y >= 0, location.y <= EditorView.timelineHeight(for: self.doc),
                   location.x >= 0, location.x <= window.frame.width - EditorView.inspectorWidth else { return event }
             // Instant sous la souris, en fraction de la largeur visible : c'est lui qui reste fixe quand on zoome.
             let anchor = Double(min(max((location.x - side) / width, 0), 1))
@@ -213,6 +225,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     /// Menu Outils : l'outil est porté par l'élément de menu.
     @objc func clicheSelectTool(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, let tool = Tool(rawValue: name) else { return }
+        // Sur une vidéo, prendre un outil de dessin fait passer en mode « Annoter ».
+        if doc.recording != nil, doc.videoMode != .annotate { doc.videoMode = .annotate }
         doc.tool = tool
     }
 
@@ -231,10 +245,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         case #selector(clicheRedo(_:)): return doc.canRedo
         case #selector(clicheClearAnnotations(_:)): return !doc.annotations.isEmpty
         case #selector(clicheSelectTool(_:)):
-            // Les outils de dessin ne servent pas dans l'éditeur d'un enregistrement.
+            // Sur une vidéo, l'outil en main ne compte qu'en mode « Annoter ».
+            let drawing = doc.recording == nil || doc.videoMode == .annotate
             let current = (menuItem.representedObject as? String) == doc.tool.rawValue
-            menuItem.state = current && doc.recording == nil ? .on : .off
-            return doc.recording == nil && !doc.isCropping
+            menuItem.state = current && drawing ? .on : .off
+            return !doc.isCropping && doc.exportProgress == nil
         case #selector(clicheCrop(_:)): return !doc.isCropping && doc.exportProgress == nil
         case #selector(clicheCopyText(_:)): return doc.exportProgress == nil
         case #selector(clicheShare(_:)): return doc.exportProgress == nil && !doc.isCropping
@@ -510,10 +525,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                 self.doc.showToast("Vidéo copiée\(ImageExport.sizeSuffix(of: url)) : colle-la où tu veux")
             }
         }
-    }
-
-    func showPreview() {
-        VideoPreviewController.show(doc)
     }
 
     private func showError(_ error: Error) {

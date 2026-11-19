@@ -246,6 +246,10 @@ struct RecordingTimelineView: View {
     @ObservedObject var state: RecordingEditorState
     /// Vignettes de la vidéo, dessinées dans la piste des passages (nil : piste unie).
     private let filmstrip: Filmstrip?
+    /// Document dont on montre les annotations sous les zooms (nil : pas de piste d'annotations).
+    private let doc: EditorDocument?
+    /// Nombre de rangées de la piste des annotations (0 : pas de piste).
+    private let annotationLanes: Int
 
     @State private var drag: BlockDrag?
     /// Durée de sortie au début d'un rognage : l'échelle reste figée tant qu'on tient le bord.
@@ -253,11 +257,35 @@ struct RecordingTimelineView: View {
     @GestureState private var gestureActive = false
     @FocusState private var focused: Bool
 
-    private static let space = "ligne-de-temps"
+    fileprivate static let space = "ligne-de-temps"
 
-    init(state: RecordingEditorState, filmstrip: Filmstrip? = nil) {
+    /// - Parameters:
+    ///   - doc: document dont on montre les annotations, chacune sur le passage où elle est visible.
+    ///   - annotationLanes: nombre de rangées de cette piste (voir `annotationLanes(for:)`).
+    init(state: RecordingEditorState, filmstrip: Filmstrip? = nil, doc: EditorDocument? = nil, annotationLanes: Int = 0) {
         _state = ObservedObject(wrappedValue: state)
         self.filmstrip = filmstrip
+        self.doc = doc
+        self.annotationLanes = doc == nil ? 0 : max(0, annotationLanes)
+    }
+
+    /// Rangées qu'il faut pour montrer ce nombre d'annotations (au plus quatre : au-delà, elles se partagent les rangées).
+    static func annotationLanes(for count: Int) -> Int {
+        min(max(count, 0), AnnotationTrack.maximumLanes)
+    }
+
+    /// Hauteur de la ligne de temps, avec sa piste d'annotations.
+    static func height(annotationLanes lanes: Int) -> CGFloat {
+        TimelineMetrics.total + annotationHeight(lanes)
+    }
+
+    private static func annotationHeight(_ lanes: Int) -> CGFloat {
+        lanes > 0 ? TimelineMetrics.gap + CGFloat(lanes) * AnnotationTrack.lane : 0
+    }
+
+    /// Hauteur des pistes : règle, passages, zooms, et annotations s'il y en a.
+    private var tracksHeight: CGFloat {
+        TimelineMetrics.tracks + Self.annotationHeight(annotationLanes)
     }
 
     var body: some View {
@@ -265,14 +293,22 @@ struct RecordingTimelineView: View {
             commandBar
             tracks
         }
-        .frame(height: TimelineMetrics.total)
+        .frame(height: Self.height(annotationLanes: annotationLanes))
         .focusable(true, interactions: .edit)
         .focusEffectDisabled()
         .focused($focused)
         .onKeyPress(keys: [.delete, .deleteForward]) { _ in
-            guard deletable != nil else { return .ignored }
-            deleteSelection()
-            return .handled
+            if deletable != nil {
+                deleteSelection()
+                return .handled
+            }
+            // Rien de sélectionné dans les passages ni les zooms : la touche vaut pour l'annotation choisie
+            // dans sa piste.
+            if let doc, doc.videoMode == .annotate, doc.selectedID != nil {
+                doc.deleteSelected()
+                return .handled
+            }
+            return .ignored
         }
         .onChange(of: gestureActive) { _, active in
             if !active { endDrag() }
@@ -542,12 +578,20 @@ struct RecordingTimelineView: View {
                 }
                 zoomBlocks(zooms, scale: scale)
 
+                if let doc, annotationLanes > 0 {
+                    trackBackground(width: width, height: CGFloat(annotationLanes) * AnnotationTrack.lane)
+                        .offset(y: TimelineMetrics.tracks + TimelineMetrics.gap)
+                    AnnotationTrack(doc: doc, state: state, scale: scale, timeline: timeline, lanes: annotationLanes)
+                        .frame(width: width, height: CGFloat(annotationLanes) * AnnotationTrack.lane, alignment: .topLeading)
+                        .offset(y: TimelineMetrics.tracks + TimelineMetrics.gap)
+                }
+
                 PlayheadView()
-                    .frame(width: PlayheadView.width, height: TimelineMetrics.tracks)
+                    .frame(width: PlayheadView.width, height: tracksHeight)
                     .offset(x: scale.x(min(state.currentTime, state.outputDuration)) - PlayheadView.width / 2)
                     .allowsHitTesting(false)
             }
-            .frame(width: width, height: TimelineMetrics.tracks, alignment: .topLeading)
+            .frame(width: width, height: tracksHeight, alignment: .topLeading)
             // Agrandie, la ligne de temps dépasse de chaque côté : on n'en montre que la partie visible.
             .clipped()
             .coordinateSpace(name: Self.space)
@@ -556,7 +600,7 @@ struct RecordingTimelineView: View {
                     .offset(y: TimelineMetrics.scrollbar + 2)
             }
         }
-        .frame(height: TimelineMetrics.tracks)
+        .frame(height: tracksHeight)
         .padding(.horizontal, TimelineMetrics.side)
         .padding(.top, TimelineMetrics.top)
         .padding(.bottom, TimelineMetrics.bottom)
@@ -1058,5 +1102,163 @@ private struct PlayheadView: View {
                 .frame(width: 1.5)
         }
         .foregroundStyle(Color(nsColor: .systemRed))
+    }
+}
+
+// MARK: - Piste des annotations
+
+/// Une barre par annotation, de l'instant où elle apparaît à celui où elle disparaît (toute la largeur si
+/// elle reste pendant toute la vidéo). Cliquer la sélectionne ; tirer un bord limite son passage ; glisser
+/// la barre déplace un passage déjà limité.
+private struct AnnotationTrack: View {
+    @ObservedObject var doc: EditorDocument
+    @ObservedObject var state: RecordingEditorState
+    let scale: TimelineScale
+    let timeline: ClipTimeline
+    let lanes: Int
+
+    /// Hauteur d'une rangée.
+    static let lane: CGFloat = 18
+    static let maximumLanes = 4
+
+    private enum Edge {
+        case start, body, end
+    }
+
+    /// Geste en cours, avec les valeurs relevées à son début.
+    private struct Drag {
+        let id: UUID
+        let edge: Edge
+        /// Bornes de la barre au début du geste, en temps de sortie.
+        let outputStart: Double
+        let outputEnd: Double
+        /// Passage de l'annotation au début du geste, en temps de la vidéo d'origine.
+        let start: Double?
+        let end: Double?
+    }
+
+    @State private var drag: Drag?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(doc.annotations.enumerated()), id: \.element.id) { index, annotation in
+                let range = outputRange(annotation)
+                let width: CGFloat = max(10, scale.length(range.upperBound - range.lowerBound))
+                bar(annotation, width: width)
+                    .frame(width: width, height: Self.lane - 4)
+                    .offset(x: scale.x(range.lowerBound), y: CGFloat(index % max(lanes, 1)) * Self.lane + 2)
+            }
+        }
+    }
+
+    /// Bornes de la barre, en temps de sortie (celui de la ligne de temps).
+    private func outputRange(_ annotation: Annotation) -> ClosedRange<Double> {
+        let total = timeline.outputDuration
+        let start = annotation.start.map { timeline.nearestOutputTime(source: $0) } ?? 0
+        let end = annotation.end.map { timeline.nearestOutputTime(source: $0) } ?? total
+        let lower = min(max(start, 0), total)
+        return lower...max(lower, min(end, total))
+    }
+
+    private func bar(_ annotation: Annotation, width: CGFloat) -> some View {
+        let isSelected = doc.selectedID == annotation.id
+        let tint = annotation.kind.usesColor ? annotation.color.swiftUIColor : Color.gray
+        let handle = min(7, width / 3)
+        return RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(tint.opacity(annotation.isTimed ? 0.85 : 0.45))
+            .overlay(alignment: .leading) {
+                Image(systemName: annotation.kind.symbol)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 1)
+                    .padding(.leading, 5)
+                    .opacity(width > 22 ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.25), lineWidth: isSelected ? 2 : 1)
+            )
+            .overlay {
+                HStack(spacing: 0) {
+                    Color.clear
+                        .frame(width: handle)
+                        .contentShape(Rectangle())
+                        .gesture(gesture(.start, annotation))
+                        .modifier(ResizeCursorOnHover())
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(gesture(.body, annotation))
+                    Color.clear
+                        .frame(width: handle)
+                        .contentShape(Rectangle())
+                        .gesture(gesture(.end, annotation))
+                        .modifier(ResizeCursorOnHover())
+                }
+            }
+            .help(tooltip(for: annotation))
+    }
+
+    private func tooltip(for annotation: Annotation) -> String {
+        let name = annotation.kind == .text && !annotation.text.isEmpty ? "« \(annotation.text.prefix(30)) »" : annotation.kind.label
+        return annotation.isTimed
+            ? "\(name) : visible pendant ce passage. Tire un bord pour le changer, glisse la barre pour le déplacer."
+            : "\(name) : visible pendant toute la vidéo. Tire un bord pour la limiter à un passage."
+    }
+
+    /// Sélectionne l'annotation et la montre : mode « Annoter », tête de lecture dans son passage.
+    private func select(_ annotation: Annotation, range: ClosedRange<Double>) {
+        if state.isPlaying { state.togglePlay() }
+        // Une seule chose sélectionnée à la fois dans la ligne de temps.
+        if state.selectedClipID != nil { state.selectedClipID = nil }
+        if state.selectedSegmentID != nil { state.selectedSegmentID = nil }
+        if doc.tool != .select { doc.tool = .select }
+        doc.selectedID = annotation.id
+        if doc.videoMode != .annotate { doc.videoMode = .annotate }
+        if state.currentTime < range.lowerBound || state.currentTime >= range.upperBound {
+            state.seek(toOutput: min(range.lowerBound + 0.02, range.upperBound))
+        }
+    }
+
+    private func gesture(_ edge: Edge, _ annotation: Annotation) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(RecordingTimelineView.space))
+            .onChanged { value in
+                var session = drag
+                if session == nil || session?.id != annotation.id || session?.edge != edge {
+                    let range = outputRange(annotation)
+                    let started = Drag(id: annotation.id, edge: edge, outputStart: range.lowerBound, outputEnd: range.upperBound,
+                                       start: annotation.start, end: annotation.end)
+                    session = started
+                    drag = started
+                    select(annotation, range: range)
+                }
+                // Un simple clic ne change rien.
+                guard let session, abs(value.translation.width) > 2, scale.pointsPerSecond > 0 else { return }
+                apply(session, delta: Double(value.translation.width) / scale.pointsPerSecond)
+            }
+            .onEnded { _ in drag = nil }
+    }
+
+    private func apply(_ session: Drag, delta: Double) {
+        let total = timeline.outputDuration
+        let minimum = Annotation.minimumDuration
+        /// Temps de sortie → instant de la vidéo d'origine ; aux extrémités : pas de limite.
+        func source(_ output: Double) -> Double? {
+            output <= 0.001 || output >= total - 0.001 ? nil : timeline.sourceTime(output: output)
+        }
+        switch session.edge {
+        case .start:
+            let moved = min(max(session.outputStart + delta, 0), session.outputEnd - minimum)
+            doc.setTiming(of: session.id, start: source(moved), end: session.end, continuous: true)
+        case .end:
+            let moved = max(min(session.outputEnd + delta, total), session.outputStart + minimum)
+            doc.setTiming(of: session.id, start: session.start, end: source(moved), continuous: true)
+        case .body:
+            // Visible pendant toute la vidéo : il n'y a rien à déplacer.
+            guard session.start != nil || session.end != nil else { return }
+            let length = session.outputEnd - session.outputStart
+            let moved = min(max(session.outputStart + delta, 0), max(0, total - length))
+            doc.setTiming(of: session.id, start: source(moved), end: source(moved + length), continuous: true)
+        }
     }
 }

@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import AVKit
 import CoreImage
 import UniformTypeIdentifiers
 
@@ -674,67 +673,5 @@ enum VideoRenderer {
             completion(error)
             return nil
         }
-    }
-}
-
-// MARK: - Aperçu de la vidéo finale
-
-final class VideoPreviewController: NSWindowController, NSWindowDelegate {
-    private static var open: [VideoPreviewController] = []
-    private let player: AVPlayer
-    private var loopObserver: NSObjectProtocol?
-
-    static func show(_ doc: EditorDocument) {
-        do {
-            let rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize)
-            let item = AVPlayerItem(asset: rendered.composition)
-            item.videoComposition = rendered.videoComposition
-            item.audioMix = rendered.audioMix
-            item.audioTimePitchAlgorithm = .spectral
-            let controller = VideoPreviewController(item: item, size: rendered.videoComposition.renderSize)
-            open.append(controller)
-            controller.showWindow(nil)
-            controller.window?.makeKeyAndOrderFront(nil)
-            controller.player.play()
-        } catch {
-            NSAlert(error: error).runModal()
-        }
-    }
-
-    private init(item: AVPlayerItem, size: CGSize) {
-        player = AVPlayer(playerItem: item)
-        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
-        let scale = min(1, screen.width * 0.8 / size.width, screen.height * 0.8 / size.height)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale),
-                              styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                              backing: .buffered,
-                              defer: false)
-        window.title = "Aperçu de la vidéo"
-        window.isReleasedWhenClosed = false
-        window.contentAspectRatio = size
-        let playerView = AVPlayerView()
-        playerView.player = player
-        playerView.controlsStyle = .floating
-        window.contentView = playerView
-        window.center()
-        super.init(window: window)
-        window.delegate = self
-
-        loopObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
-                                                              object: item,
-                                                              queue: .main) { [weak self] _ in
-            self?.player.seek(to: .zero)
-            self?.player.play()
-        }
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        player.pause()
-        if let loopObserver { NotificationCenter.default.removeObserver(loopObserver) }
-        DispatchQueue.main.async { Self.open.removeAll { $0 === self } }
     }
 }

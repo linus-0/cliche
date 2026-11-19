@@ -582,3 +582,58 @@ private func redaction(_ rect: CGRect, start: Double? = nil, end: Double? = nil)
     #expect(!isDark(zoomed, 50, 25) && !isDark(zoomed, 200, 70) && !isDark(zoomed, 120, 130),
             "hors du cache : \(pixel(zoomed, 50, 25)) \(pixel(zoomed, 200, 70)) \(pixel(zoomed, 120, 130))")
 }
+
+// MARK: - Vidéo importée
+
+@MainActor
+@Test func videoImporteeSeMonteCommeUnEnregistrement() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (defaults, suite) = scratchDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let source = folder.appendingPathComponent("importee.mov")
+    try await makeMovie(at: source, frames: 60, tones: [440])
+    let (video, first) = try await VideoSource.load(url: source)
+
+    // Une vidéo ouverte depuis un fichier a le même éditeur qu'un enregistrement : ligne de temps, coupes,
+    // zooms à la main. Il lui manque la souris (donc l'onglet « Curseur » et les zooms automatiques).
+    let doc = EditorDocument(video: video, firstFrame: first, defaults: defaults)
+    let state = try #require(doc.recording)
+    #expect(doc.recordingInfo?.isImported == true && doc.recordingFolder == nil)
+    #expect(doc.recordingInfo?.pixelWidth == 320 && doc.recordingInfo?.fps == 30 && doc.pixelScale == 1)
+    #expect(!state.hasCursor && state.edit.clips.count == 1 && state.edit.segments.isEmpty)
+    #expect(abs(state.outputDuration - 2) < 0.05)
+    #expect(doc.soundtracks.map(\.kind) == [AudioTrackKind.video])
+    #expect(doc.videoMode == .preview)
+    plainStyle(doc, padding: 0, background: .solid(RGBA(hex: 0x000000)))
+
+    // Début et fin rognés : il reste une seconde, de 0,5 à 1,5 s de la vidéo d'origine.
+    let clip = try #require(state.edit.clips.first)
+    state.trimClip(clip.id, start: 0.5, end: 1.5)
+    #expect(abs(state.outputDuration - 1) < 0.01)
+    #expect(abs(doc.displayTime(forSource: 1.0) - 0.5) < 0.01)
+
+    let movie = folder.appendingPathComponent("export.mp4")
+    let failure = await exportMovie(doc, to: movie)
+    #expect(failure == nil, "export en échec : \(failure?.localizedDescription ?? "")")
+    let duration = try await AVURLAsset(url: movie).load(.duration).seconds
+    #expect(abs(duration - 1) < 0.1, "durée : \(duration)")
+    let level = try await soundLevel(of: movie)
+    #expect(level.tracks == 1 && level.peak > 0.3 && level.peak < 0.5, "son : \(level)")
+
+    // Le son de la vidéo se règle comme les autres bandes son ; à zéro, il n'est plus dans l'export.
+    state.edit.audio.videoVolume = 0.25
+    let quiet = folder.appendingPathComponent("doux.mp4")
+    #expect(await exportMovie(doc, to: quiet) == nil)
+    let quietLevel = try await soundLevel(of: quiet)
+    #expect(quietLevel.peak > 0.06 && quietLevel.peak < 0.14, "niveau : \(quietLevel.peak)")
+    state.edit.audio.videoVolume = 0
+    #expect(try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.exportMaxSize).structure.audioTracks == 0)
+
+    // Un réglage de son enregistré par une version plus ancienne se relit, avec les valeurs d'origine pour le reste.
+    let old = try JSONDecoder().decode(AudioSettings.self, from: Data(#"{"microphoneVolume":0.4}"#.utf8))
+    #expect(old.microphoneVolume == 0.4 && old.systemVolume == 1 && old.videoVolume == 1)
+    let camera = try JSONDecoder().decode(CameraSettings.self, from: Data(#"{"corner":"topRight"}"#.utf8))
+    #expect(camera.corner == .topRight && camera.visible && camera.shape == .circle && camera.size == 0.24)
+}

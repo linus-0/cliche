@@ -105,7 +105,8 @@ final class RecordingPlayerController {
     private func rebuild() {
         // Pendant un export, seule la progression change : inutile de reconstruire.
         // Pendant le réglage du recadrage non plus : il ne s'applique qu'à la validation.
-        guard doc.exportProgress == nil, !doc.isCropping else { return }
+        // Pendant qu'on annote, la lecture n'est pas affichée : elle sera refaite au retour à l'aperçu.
+        guard doc.exportProgress == nil, !doc.isCropping, doc.videoMode == .preview else { return }
         guard let rendered = try? VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize) else { return }
 
         if let item = player.currentItem, rendered.structure == built {

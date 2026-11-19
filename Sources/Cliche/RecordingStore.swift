@@ -104,6 +104,17 @@ enum RecordingStore {
         try? data.write(to: folder.appendingPathComponent(RecordingFiles.edit), options: .atomic)
     }
 
+    /// Annotations, recadrage et cadre de l'enregistrement, tels qu'on les a laissés.
+    static func loadFrame(in folder: URL) -> CaptureState? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(RecordingFiles.frame)) else { return nil }
+        return try? decoder.decode(CaptureState.self, from: data)
+    }
+
+    static func save(_ frame: CaptureState, in folder: URL) {
+        guard let data = try? encoder.encode(frame) else { return }
+        try? data.write(to: folder.appendingPathComponent(RecordingFiles.frame), options: .atomic)
+    }
+
     /// Poids d'un dossier d'enregistrement sur le disque, en octets.
     static func size(of folder: URL) -> Int64 {
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileSizeKey, .isRegularFileKey]
@@ -210,7 +221,7 @@ enum RecordingStore {
         // Sans la vidéo de l'écran, le son et la webcam enregistrés à côté ne servent à rien non plus.
         let leftovers = Set([RecordingFiles.cursor, RecordingFiles.info, RecordingFiles.edit,
                              RecordingFiles.pending, RecordingFiles.journal, RecordingFiles.thumbnail,
-                             ".DS_Store"] + RecordingFiles.sideFiles)
+                             RecordingFiles.frame, ".DS_Store"] + RecordingFiles.sideFiles)
         guard contents.allSatisfy({ leftovers.contains($0) }) else { return false }
         return (try? files.removeItem(at: folder)) != nil
     }

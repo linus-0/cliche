@@ -8,9 +8,8 @@ struct EditorView: View {
     @ObservedObject var doc: EditorDocument
     let onCopy: () -> Void
     let onSave: () -> Void
-    var onPreview: () -> Void = {}
     var onCancelExport: () -> Void = {}
-    /// Lecture d'un enregistrement d'écran (nil pour une image ou une vidéo importée).
+    /// Lecture de la vidéo montée (nil pour une image).
     var player: RecordingPlayerController?
     var onCopyText: () -> Void = {}
     var onShare: () -> Void = {}
@@ -19,8 +18,12 @@ struct EditorView: View {
     /// Images ou vidéos déposées sur la fenêtre.
     var onOpenFiles: ([URL]) -> Void = { _ in }
 
-    /// Hauteur de la ligne de temps d'un enregistrement.
-    static let recordingTimelineHeight: CGFloat = 158
+    /// Hauteur de la ligne de temps d'une vidéo, avec sa piste d'annotations s'il y en a.
+    static func timelineHeight(for doc: EditorDocument) -> CGFloat {
+        guard doc.recording != nil else { return 0 }
+        return RecordingTimelineView.height(annotationLanes: RecordingTimelineView.annotationLanes(for: doc.annotations.count))
+    }
+
     /// Largeur du panneau de réglages, à droite.
     static let inspectorWidth: CGFloat = 268
 
@@ -34,7 +37,7 @@ struct EditorView: View {
         }
         .overlay(alignment: .bottom) {
             ToastView(message: doc.toast)
-                .padding(.bottom, doc.recording != nil ? Self.recordingTimelineHeight : (doc.video == nil ? 0 : 60))
+                .padding(.bottom, Self.timelineHeight(for: doc))
         }
         .overlay {
             if let progress = doc.exportProgress {
@@ -89,7 +92,7 @@ struct ExportProgressView: View {
 }
 
 extension EditorView {
-    /// Image ou vidéo importée : outils de dessin, zone de dessin, barre de lecture.
+    /// Image : outils de dessin et zone de dessin.
     private var classicBody: some View {
         VStack(spacing: 0) {
             TopBar(doc: doc, onCopy: onCopy, onSave: onSave, onCopyText: onCopyText, onShare: onShare, dragFile: dragFile)
@@ -109,12 +112,6 @@ extension EditorView {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipped()
                     }
-                    if doc.video != nil {
-                        Divider()
-                        TimelineBar(doc: doc, onPreview: onPreview)
-                            .disabled(doc.isCropping)
-                            .zIndex(1)
-                    }
                 }
                 Divider()
                 InspectorView(doc: doc)
@@ -124,25 +121,40 @@ extension EditorView {
         }
     }
 
-    /// Enregistrement d'écran : lecture du résultat, ligne de temps, réglages des zooms et du curseur.
+    /// Vidéo (enregistrement d'écran ou vidéo importée) : en mode « Aperçu », lecture du résultat ; en mode
+    /// « Annoter », outils de dessin sur l'image arrêtée. Dessous, la ligne de temps ; à droite, les réglages.
     private func recordingBody(state: RecordingEditorState, player: RecordingPlayerController) -> some View {
-        VStack(spacing: 0) {
+        let annotating = doc.videoMode == .annotate && !doc.isCropping
+        return VStack(spacing: 0) {
             RecordingTopBar(doc: doc, state: state, onCopy: onCopy, onSave: onSave, onShare: onShare)
                 .disabled(doc.isCropping)
                 .zIndex(1)
             Divider()
             HStack(spacing: 0) {
+                if annotating {
+                    ToolStrip(doc: doc)
+                        .zIndex(1)
+                    Divider()
+                }
                 VStack(spacing: 0) {
                     if doc.isCropping {
                         CropStage(doc: doc)
+                    } else if annotating {
+                        VideoAnnotationBar(doc: doc)
+                            .zIndex(1)
+                        Divider()
+                        CanvasRepresentable(doc: doc)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
                     } else {
                         RecordingPlayerRepresentable(controller: player)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipped()
                     }
                     Divider()
-                    RecordingTimelineView(state: state, filmstrip: doc.filmstrip)
-                        .frame(height: Self.recordingTimelineHeight)
+                    RecordingTimelineView(state: state, filmstrip: doc.filmstrip, doc: doc,
+                                          annotationLanes: RecordingTimelineView.annotationLanes(for: doc.annotations.count))
+                        .frame(height: Self.timelineHeight(for: doc))
                         .disabled(doc.isCropping)
                         .zIndex(1)
                 }
@@ -155,7 +167,8 @@ extension EditorView {
     }
 }
 
-/// Barre du haut d'un enregistrement : export. (La durée du montage est dans la ligne de temps.)
+/// Barre du haut d'une vidéo : le mode (aperçu ou annotation), l'annulation et l'export.
+/// (La durée du montage est dans la ligne de temps.)
 struct RecordingTopBar: View {
     @ObservedObject var doc: EditorDocument
     @ObservedObject var state: RecordingEditorState
@@ -165,9 +178,29 @@ struct RecordingTopBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Label("Enregistrement d'écran", systemImage: "record.circle")
-                .font(.callout.weight(.medium))
+            Picker("Mode", selection: $doc.videoMode) {
+                Text("Aperçu").tag(EditorDocument.VideoMode.preview)
+                Text("Annoter").tag(EditorDocument.VideoMode.annotate)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 180)
+            .help("Aperçu : lire la vidéo telle qu'elle sera exportée. Annoter : dessiner sur l'image où se trouve la tête de lecture.")
+            Label(doc.recordingInfo?.isImported == true ? "Vidéo" : "Enregistrement d'écran",
+                  systemImage: doc.recordingInfo?.isImported == true ? "film" : "record.circle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             Spacer(minLength: 8)
+            Button { doc.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .buttonStyle(.borderless)
+                .disabled(!doc.canUndo)
+                .help("Annuler (⌘Z)")
+            Button { doc.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .buttonStyle(.borderless)
+                .disabled(!doc.canRedo)
+                .help("Rétablir (⇧⌘Z)")
+            Divider().frame(height: 22)
             Button(action: onShare) { Image(systemName: "square.and.arrow.up") }
                 .buttonStyle(.borderless)
                 .help("Exporter la vidéo et la partager (AirDrop, Mail, Messages…)")
@@ -194,82 +227,49 @@ struct RecordingDurationLabel: View {
     }
 }
 
-// MARK: - Barre de lecture (vidéo)
+// MARK: - Annotation d'une vidéo
 
-struct TimelineBar: View {
+/// Au-dessus de l'image, en mode « Annoter » : le style de l'annotation, et le passage où elle est visible.
+struct VideoAnnotationBar: View {
     @ObservedObject var doc: EditorDocument
-    let onPreview: () -> Void
 
     var body: some View {
-        let duration = doc.video?.duration ?? 1
-        HStack(spacing: 12) {
-            Button(action: onPreview) {
-                Label("Aperçu", systemImage: "play.fill")
+        HStack(spacing: 14) {
+            AnnotationStyleControls(doc: doc, showsHint: false)
+            Spacer(minLength: 8)
+            if let selected = doc.selected {
+                Menu {
+                    Button("Pendant toute la vidéo") { doc.clearSelectedTiming() }
+                    Divider()
+                    Button("Apparaît ici (\(formatTime(doc.displayTime(forSource: doc.currentTime))))") { doc.setSelectedStartHere() }
+                    Button("Disparaît ici (\(formatTime(doc.displayTime(forSource: doc.currentTime))))") { doc.setSelectedEndHere() }
+                } label: {
+                    Label(Self.summary(of: selected, in: doc), systemImage: "clock")
+                }
+                .fixedSize()
+                .help("Choisir le passage de la vidéo pendant lequel cette annotation est visible. On peut aussi tirer les bords de sa barre, dans la ligne de temps.")
+            } else {
+                Text("L'image est montrée sans zoom ni curseur ; dans la vidéo, les annotations suivent l'image.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("Sélectionne une annotation pour choisir quand elle apparaît et disparaît.")
             }
-            .help("Lire la vidéo finale avec le cadre et les annotations")
-            Text(formatTime(doc.currentTime))
-                .font(.callout)
-                .monospacedDigit()
-                .frame(width: 52, alignment: .trailing)
-            ZStack(alignment: .leading) {
-                TrimRangeTrack(start: doc.trimStart / duration, end: doc.trimEnd / duration)
-                Slider(value: seekBinding, in: 0...duration)
-                    .controlSize(.small)
-            }
-            .frame(minWidth: 160)
-            Text(formatTime(duration))
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            Divider().frame(height: 22)
-            Button { doc.setTrimStartHere() } label: { Image(systemName: "arrow.right.to.line") }
-                .help("Commencer la vidéo ici")
-            Button { doc.setTrimEndHere() } label: { Image(systemName: "arrow.left.to.line") }
-                .help("Terminer la vidéo ici")
-            Text("\(formatTime(doc.trimStart)) → \(formatTime(doc.trimEnd))")
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            Button { doc.resetTrim() } label: { Image(systemName: "arrow.counterclockwise") }
-                .buttonStyle(.borderless)
-                .help("Garder toute la vidéo")
-            Divider().frame(height: 22)
-            Toggle(isOn: soundBinding) {
-                Image(systemName: doc.muted ? "speaker.slash" : "speaker.wave.2")
-            }
-            .toggleStyle(.button)
-            .disabled(doc.soundtracks.isEmpty)
-            .help(doc.muted ? "Son coupé à l'export" : "Son conservé à l'export")
         }
         .padding(.horizontal, 14)
-        .frame(height: 56)
+        .frame(height: 40)
     }
 
-    private var seekBinding: Binding<Double> {
-        Binding(get: { doc.currentTime }, set: { doc.seek(to: $0) })
-    }
-
-    private var soundBinding: Binding<Bool> {
-        Binding(get: { !doc.muted }, set: { doc.muted = !$0 })
-    }
-}
-
-/// Zone gardée (début → fin) dessinée sous le curseur de lecture.
-struct TrimRangeTrack: View {
-    let start: Double
-    let end: Double
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            RoundedRectangle(cornerRadius: 3)
-                .fill(Color.accentColor.opacity(0.25))
-                .frame(width: max(4, w * (end - start)), height: 8)
-                .offset(x: w * start)
-                .frame(maxHeight: .infinity)
+    /// « Toute la vidéo », « De 0:02,0 à 0:05,5 », « Dès 0:02,0 », « Jusqu'à 0:05,5 » (instants de la vidéo montée).
+    static func summary(of annotation: Annotation, in doc: EditorDocument) -> String {
+        let start = annotation.start.map { formatTime(doc.displayTime(forSource: $0)) }
+        let end = annotation.end.map { formatTime(doc.displayTime(forSource: $0)) }
+        switch (start, end) {
+        case (let start?, let end?): return "De \(start) à \(end)"
+        case (let start?, nil): return "Dès \(start)"
+        case (nil, let end?): return "Jusqu'à \(end)"
+        case (nil, nil): return "Toute la vidéo"
         }
-        .frame(height: 20)
-        .allowsHitTesting(false)
     }
 }
 
@@ -313,41 +313,8 @@ struct TopBar: View {
     var dragFile: () -> URL? = { nil }
 
     var body: some View {
-        // Les réglages affichés sont ceux qui servent : à l'annotation sélectionnée, sinon à l'outil en main.
-        let kind = doc.selected?.kind ?? doc.tool
         HStack(spacing: 14) {
-            if kind.usesColor {
-                ColorRow(doc: doc)
-                Divider().frame(height: 22)
-            }
-            if kind.usesSize {
-                if kind.isRegion {
-                    Text("Force")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Picker("Taille", selection: sizeBinding) {
-                    Text("S").tag(0)
-                    Text("M").tag(1)
-                    Text("L").tag(2)
-                    Text("XL").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 150)
-                .help(kind.sizeHelp)
-            }
-            if kind.usesFill {
-                Toggle("Remplir", isOn: filledBinding)
-                    .toggleStyle(.checkbox)
-                    .help(kind == .text ? "Texte dans une bulle colorée" : "Remplissage translucide de la forme")
-            }
-            if let hint = kind.hint {
-                Text(hint)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            AnnotationStyleControls(doc: doc)
             Spacer(minLength: 8)
             Button { doc.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .buttonStyle(.borderless)
@@ -389,6 +356,52 @@ struct TopBar: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
+    }
+}
+
+/// Réglages de style des annotations : couleur, taille, remplissage. Ceux qui s'affichent sont ceux qui
+/// servent, à l'annotation sélectionnée ou, à défaut, à l'outil en main.
+struct AnnotationStyleControls: View {
+    @ObservedObject var doc: EditorDocument
+    /// Petite phrase d'aide pour les outils sans réglage.
+    var showsHint = true
+
+    var body: some View {
+        let kind = doc.selected?.kind ?? doc.tool
+        HStack(spacing: 14) {
+            if kind.usesColor {
+                ColorRow(doc: doc)
+                Divider().frame(height: 22)
+            }
+            if kind.usesSize {
+                if kind.isRegion {
+                    Text("Force")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Picker("Taille", selection: sizeBinding) {
+                    Text("S").tag(0)
+                    Text("M").tag(1)
+                    Text("L").tag(2)
+                    Text("XL").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+                .help(kind.sizeHelp)
+            }
+            if kind.usesFill {
+                Toggle("Remplir", isOn: filledBinding)
+                    .toggleStyle(.checkbox)
+                    .help(kind == .text ? "Texte dans une bulle colorée" : "Remplissage translucide de la forme")
+            }
+            if showsHint, let hint = kind.hint {
+                Text(hint)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private var sizeBinding: Binding<Int> {
@@ -776,8 +789,6 @@ struct FrameInspector: View {
                 Text("Vidéo exportée : jusqu'à \(Int(layout.size.width * k / 2) * 2) × \(Int(layout.size.height * k / 2) * 2) px")
                 if let state = doc.recording {
                     RecordingDurationLabel(state: state)
-                } else {
-                    Text("Durée : \(formatTime(doc.trimEnd - doc.trimStart))")
                 }
                 if doc.background == .transparent {
                     Text("En vidéo, le fond transparent devient noir.")

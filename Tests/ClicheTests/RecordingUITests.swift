@@ -114,6 +114,9 @@ import Testing
     #expect(RecordingInspectorTab.available(hasSound: false, hasCamera: false) == [.zooms, .cursor, .frame])
     #expect(RecordingInspectorTab.available(hasSound: true, hasCamera: false) == [.zooms, .cursor, .frame, .media])
     #expect(RecordingInspectorTab.available(hasSound: false, hasCamera: true).last == .media)
+    // Vidéo importée : pas de souris suivie, donc pas d'onglet « Curseur ».
+    #expect(RecordingInspectorTab.available(hasCursor: false, hasSound: true, hasCamera: false) == [.zooms, .frame, .media])
+    #expect(RecordingInspectorTab.available(hasCursor: false, hasSound: false, hasCamera: false) == [.zooms, .frame])
     #expect(RecordingInspectorTab.mediaTitle(hasSound: true, hasCamera: false) == "Son")
     #expect(RecordingInspectorTab.mediaTitle(hasSound: false, hasCamera: true) == "Caméra")
     #expect(RecordingInspectorTab.mediaTitle(hasSound: true, hasCamera: true) == "Médias")
