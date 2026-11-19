@@ -175,3 +175,12 @@ import Testing
     settings.size = 0
     #expect(abs(CameraSettings.box(settings, in: video).width - 0.12 * 720) < 0.01)
 }
+
+@Test func raccourciDeLaPause() {
+    #expect(ShortcutAction.pauseRecording.defaultShortcut.display == "⌃⇧6")
+    // Il n'est réservé que pendant un enregistrement : le reste du temps, ⌃⇧6 reste aux autres apps.
+    #expect(ShortcutAction.allCases.filter(\.onlyWhileRecording) == [.pauseRecording])
+    // Deux actions n'ont jamais le même raccourci d'origine.
+    #expect(Set(ShortcutAction.allCases.map(\.defaultShortcut)).count == ShortcutAction.allCases.count)
+    #expect(ShortcutAction.allCases.allSatisfy { !$0.title.isEmpty && !$0.symbol.isEmpty })
+}

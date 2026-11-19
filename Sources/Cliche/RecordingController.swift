@@ -37,6 +37,7 @@ final class RecordingController {
     }
 
     /// Un enregistrement en cours et ce qui l'accompagne à l'écran.
+    @MainActor
     private final class Take {
         let plan: Plan
         let recorder: ScreenRecorder
@@ -245,6 +246,8 @@ final class RecordingController {
             take.overlay = overlay
         }
         let hud = RecordingHUD(on: plan.screen,
+                               pauseShortcut: settings.shortcut(for: .pauseRecording)?.display,
+                               stopShortcut: settings.shortcut(for: .record)?.display,
                                onTogglePause: { [weak self] in self?.togglePause() },
                                onStop: { [weak self] in self?.stop() },
                                onRestart: { [weak self] in self?.restart() },
@@ -299,7 +302,8 @@ final class RecordingController {
         take.overlay?.move(to: region)
     }
 
-    private func togglePause() {
+    /// Met en pause, ou reprend (bouton du pupitre, ou raccourci clavier).
+    func togglePause() {
         guard let take else { return }
         if take.recorder.isPaused {
             take.recorder.resume()

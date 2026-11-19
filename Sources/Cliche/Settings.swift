@@ -8,9 +8,13 @@ import Combine
 
 /// Les actions qu'on peut déclencher depuis n'importe quelle app.
 enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
-    case captureArea, captureWindow, captureScreen, captureWebPage, record
+    case captureArea, captureWindow, captureScreen, captureWebPage, record, pauseRecording
 
     var id: String { rawValue }
+
+    /// Vrai pour un raccourci qui ne sert que pendant un enregistrement : le reste du temps, il n'est
+    /// pas réservé, la combinaison reste aux autres apps.
+    var onlyWhileRecording: Bool { self == .pauseRecording }
 
     var title: String {
         switch self {
@@ -19,6 +23,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .captureScreen: return "Capturer l'écran entier"
         case .captureWebPage: return "Capturer la page web"
         case .record: return "Enregistrer une vidéo de l'écran"
+        case .pauseRecording: return "Mettre en pause ou reprendre l'enregistrement"
         }
     }
 
@@ -29,10 +34,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .captureScreen: return "display"
         case .captureWebPage: return "globe"
         case .record: return "record.circle"
+        case .pauseRecording: return "pause.circle"
         }
     }
 
-    /// ⌃⇧1 à ⌃⇧5.
+    /// ⌃⇧1 à ⌃⇧6.
     var defaultShortcut: Shortcut {
         let key: Int
         switch self {
@@ -41,6 +47,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .captureScreen: key = kVK_ANSI_3
         case .captureWebPage: key = kVK_ANSI_4
         case .record: key = kVK_ANSI_5
+        case .pauseRecording: key = kVK_ANSI_6
         }
         return Shortcut(keyCode: UInt32(key), modifiers: UInt32(controlKey | shiftKey))
     }

@@ -266,6 +266,10 @@ private struct RecordingSettingsTab: View {
                         Text(rate == 60 ? "60 images par seconde (plus fluide, fichiers plus lourds)" : "\(rate) images par seconde").tag(rate)
                     }
                 }
+                Text("Le micro, le son du Mac et la caméra se choisissent dans la barre qui s'affiche au lancement d'un enregistrement ; le choix est retenu pour la fois suivante.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section("Rangement") {
                 LabeledContent("Dossier") {

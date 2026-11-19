@@ -371,7 +371,10 @@ struct RenderComposition {
         var clips: [Clip] = []
         var renderSize = CGSize.zero
         var hasCamera = false
-        var audioTracks = 0
+        /// Genre de chaque bande son du montage (`AudioTrackKind`), dans l'ordre des pistes.
+        var audio: [String] = []
+
+        var audioTracks: Int { audio.count }
     }
 }
 
@@ -489,7 +492,7 @@ enum VideoRenderer {
         }
 
         let structure = RenderComposition.Structure(clips: clips, renderSize: plan.renderSize,
-                                                    hasCamera: cameraTrack != nil, audioTracks: audioTracks.count)
+                                                    hasCamera: cameraTrack != nil, audio: audioTracks.map { $0.source.kind })
         return RenderComposition(composition: composition, videoComposition: videoComposition,
                                  audioMix: audioMix, structure: structure)
     }

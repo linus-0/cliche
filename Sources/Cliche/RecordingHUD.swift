@@ -28,6 +28,9 @@ final class RecordingHUDModel: ObservableObject {
 
 private struct RecordingHUDView: View {
     @ObservedObject var model: RecordingHUDModel
+    /// Raccourcis en vigueur, rappelés dans les bulles d'aide (« ⌃⇧6 »).
+    let pauseShortcut: String?
+    let stopShortcut: String?
     let onTogglePause: () -> Void
     let onStop: () -> Void
     let onRestart: () -> Void
@@ -60,7 +63,8 @@ private struct RecordingHUDView: View {
                 Image(systemName: model.isPaused ? "record.circle" : "pause.fill")
                     .frame(width: 26, height: 24)
             }
-            .help(model.isPaused ? "Reprendre l'enregistrement" : "Mettre en pause : ce qui se passe ensuite n'est pas enregistré")
+            .help((model.isPaused ? "Reprendre l'enregistrement" : "Mettre en pause : ce qui se passe ensuite n'est pas enregistré")
+                  + (pauseShortcut.map { " (\($0))" } ?? ""))
             Button(action: onStop) {
                 HStack(spacing: 5) {
                     Image(systemName: "stop.fill")
@@ -72,7 +76,7 @@ private struct RecordingHUDView: View {
                 .frame(height: 24)
                 .background(Capsule().fill(Color.red))
             }
-            .help("Arrêter et ouvrir la vidéo dans l'éditeur (⌃⇧5)")
+            .help("Arrêter et ouvrir la vidéo dans l'éditeur" + (stopShortcut.map { " (\($0))" } ?? ""))
             Divider().frame(height: 20)
             Button(action: onRestart) {
                 Image(systemName: "arrow.counterclockwise")
@@ -120,9 +124,11 @@ final class RecordingHUD {
     let model = RecordingHUDModel()
     private let panel: RecordingKeyPanel
 
-    init(on screen: NSScreen, onTogglePause: @escaping () -> Void, onStop: @escaping () -> Void,
+    init(on screen: NSScreen, pauseShortcut: String? = nil, stopShortcut: String? = nil,
+         onTogglePause: @escaping () -> Void, onStop: @escaping () -> Void,
          onRestart: @escaping () -> Void, onDiscard: @escaping () -> Void) {
-        let root = RecordingHUDView(model: model, onTogglePause: onTogglePause, onStop: onStop,
+        let root = RecordingHUDView(model: model, pauseShortcut: pauseShortcut, stopShortcut: stopShortcut,
+                                    onTogglePause: onTogglePause, onStop: onStop,
                                     onRestart: onRestart, onDiscard: onDiscard)
         let hosting = FirstMouseHostingView(rootView: root)
         var content = hosting.fittingSize

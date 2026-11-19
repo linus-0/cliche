@@ -277,7 +277,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyShortcuts() {
         HotKeyCenter.shared.unregisterAll()
         unavailableHotKeys = []
-        for action in ShortcutAction.allCases {
+        // Le raccourci de la pause n'est réservé que pendant un enregistrement.
+        for action in ShortcutAction.allCases where !action.onlyWhileRecording || isRecording {
             guard let shortcut = AppSettings.shared.shortcut(for: action) else { continue }
             let registered = HotKeyCenter.shared.register(keyCode: Int(shortcut.keyCode), modifiers: Int(shortcut.modifiers)) { [weak self] in
                 self?.perform(action)
@@ -295,6 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .captureScreen: startCapture(.screen)
         case .captureWebPage: startWebPageCapture()
         case .record: toggleRecording()
+        case .pauseRecording: MainActor.assumeIsolated { recording.togglePause() }
         }
     }
 
@@ -480,7 +482,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Pendant un enregistrement, l'icône de la barre des menus devient un bouton d'arrêt, avec le temps écoulé.
     private func showRecordingStatus(_ status: RecordingStatus?) {
+        let wasRecording = isRecording
         isRecording = status != nil
+        // Début ou fin d'un enregistrement : le raccourci de la pause est réservé, ou rendu aux autres apps.
+        if wasRecording != isRecording { applyShortcuts() }
         guard let statusItem, let button = statusItem.button else { return }
         if let status {
             statusItem.menu = nil
