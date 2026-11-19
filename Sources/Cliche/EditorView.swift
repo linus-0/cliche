@@ -349,6 +349,7 @@ struct TopBar: View {
 
 struct ColorRow: View {
     @ObservedObject var doc: EditorDocument
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         HStack(spacing: 7) {
@@ -357,9 +358,19 @@ struct ColorRow: View {
                     doc.setColor(RGBA.annotationPalette[index])
                 }
             }
+            // Couleurs perso déjà utilisées (clic droit pour en oublier une).
+            ForEach(settings.customColors, id: \.hexString) { color in
+                ColorDot(color: color, isOn: doc.color.hexString == color.hexString) {
+                    doc.setColor(color)
+                }
+                .help("Couleur perso \(color.hexString)")
+                .contextMenu {
+                    Button("Oublier cette couleur") { settings.forgetColor(color) }
+                }
+            }
             ColorPicker("Couleur personnalisée", selection: customBinding, supportsOpacity: false)
                 .labelsHidden()
-                .help("Couleur personnalisée")
+                .help("Autre couleur : elle rejoindra les pastilles dès que tu t'en sers")
         }
     }
 
@@ -481,17 +492,103 @@ struct InspectorView: View {
 /// Fond, cadre, recadrage, format : les réglages communs aux images, aux vidéos et aux enregistrements.
 struct FrameInspector: View {
     @ObservedObject var doc: EditorDocument
+    @ObservedObject private var backgrounds = BackgroundLibrary.shared
+    @ObservedObject private var presets = StylePresetStore.shared
 
     private let columns = Array(repeating: GridItem(.fixed(40), spacing: 8), count: 5)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            presetSection
             backgroundSection
             frameSection
             cropSection
             formatSection
-            optionsSection
             infoFooter
+        }
+    }
+
+    // MARK: Préréglages de style
+
+    /// Préréglage qui correspond exactement au cadre en cours, s'il y en a un.
+    private var currentPreset: StylePreset? {
+        let style = doc.style
+        return presets.presets.first { $0.style == style }
+    }
+
+    private var presetSection: some View {
+        InspectorSection("Style") {
+            Menu {
+                ForEach(presets.presets) { preset in
+                    Button(preset.name) { doc.applyPreset(preset) }
+                }
+                if !presets.presets.isEmpty { Divider() }
+                Button("Enregistrer le style actuel…") { savePreset() }
+                Button("Importer un préréglage…") { importPreset() }
+                if !presets.presets.isEmpty {
+                    Menu("Exporter pour un collègue") {
+                        ForEach(presets.presets) { preset in
+                            Button(preset.name) { exportPreset(preset) }
+                        }
+                    }
+                    Menu("Supprimer") {
+                        ForEach(presets.presets) { preset in
+                            Button(preset.name, role: .destructive) { presets.remove(preset.id) }
+                        }
+                    }
+                }
+            } label: {
+                Label(currentPreset?.name ?? "Préréglages", systemImage: "paintpalette")
+            }
+            .help("Un préréglage retient le fond, la marge, les coins, l'ombre, le format et tes couleurs perso. Exporte-le pour que toute l'équipe ait le même rendu.")
+        }
+    }
+
+    private func savePreset() {
+        let alert = NSAlert()
+        alert.messageText = "Enregistrer le style actuel"
+        alert.informativeText = "Le fond, la marge, les coins, l'ombre, le format et tes couleurs perso seront retenus sous ce nom."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = "Nom du préréglage"
+        field.stringValue = currentPreset?.name ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Enregistrer")
+        alert.addButton(withTitle: "Annuler")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        presets.save(name: name, style: doc.style, palette: AppSettings.shared.customColors)
+        doc.showToast("Style « \(name) » enregistré")
+    }
+
+    private func importPreset() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [StylePresetStore.fileType, .json]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choisis un préréglage de style Cliché (.\(StylePresetStore.fileExtension))"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let preset = try presets.importData(try Data(contentsOf: url))
+            doc.applyPreset(preset)
+            doc.showToast("Style « \(preset.name) » importé")
+        } catch {
+            doc.showToast(error.localizedDescription, kind: .warning)
+        }
+    }
+
+    private func exportPreset(_ preset: StylePreset) {
+        guard let data = presets.exportData(for: preset) else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [StylePresetStore.fileType]
+        panel.nameFieldStringValue = "\(preset.name).\(StylePresetStore.fileExtension)"
+        panel.message = "Envoie ce fichier à tes collègues : ils l'importent depuis le même menu."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            doc.showToast("Préréglage exporté")
+        } catch {
+            doc.showToast(error.localizedDescription, kind: .warning)
         }
     }
 
@@ -513,9 +610,14 @@ struct FrameInspector: View {
                         setBackground(.solid(RGBA.backgroundSolids[index]))
                     }
                 }
-                if let picture = doc.backgroundImage {
-                    BackgroundSwatch(background: .image, picture: picture, isOn: doc.background == .image) {
-                        setBackground(.image)
+                // Images de fond perso : gardées d'une capture à l'autre.
+                ForEach(backgrounds.items) { item in
+                    BackgroundSwatch(background: .image, picture: item.thumbnail,
+                                     isOn: doc.background == .image && doc.backgroundImageID == item.id) {
+                        doc.setBackgroundImage(id: item.id)
+                    }
+                    .contextMenu {
+                        Button("Retirer cette image") { removeBackground(item.id) }
                     }
                 }
             }
@@ -607,14 +709,6 @@ struct FrameInspector: View {
         }
     }
 
-    private var optionsSection: some View {
-        InspectorSection("Options") {
-            Toggle("Fermer la fenêtre après la copie", isOn: $doc.closeAfterCopy)
-                .toggleStyle(.checkbox)
-                .font(.callout)
-        }
-    }
-
     private var infoFooter: some View {
         let layout = doc.layout()
         return VStack(alignment: .leading, spacing: 3) {
@@ -679,9 +773,20 @@ struct FrameInspector: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.message = "Choisis une image de fond"
-        guard panel.runModal() == .OK, let url = panel.url, let loaded = ImageLoader.load(url: url) else { return }
-        doc.backgroundImage = loaded.image
-        setBackground(.image)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // L'image est copiée dans la bibliothèque : elle reste proposée pour les captures suivantes.
+        if let id = backgrounds.add(fileAt: url) {
+            doc.setBackgroundImage(id: id)
+        } else {
+            doc.showToast("Cette image n'a pas pu être lue", kind: .warning)
+        }
+    }
+
+    private func removeBackground(_ id: String) {
+        if doc.background == .image, doc.backgroundImageID == id {
+            setBackground(.gradient(0))
+        }
+        backgrounds.remove(id)
     }
 }
 

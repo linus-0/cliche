@@ -101,6 +101,8 @@ enum RecordingFiles {
     static let pending = "en-cours.json"
     /// Journal de la souris, écrit au fil de l'eau (voir `CursorJournal`).
     static let journal = "souris-en-cours.jsonl"
+    /// Vignette affichée dans la fenêtre des enregistrements.
+    static let thumbnail = "vignette.jpg"
 }
 
 /// Écrit au début d'un enregistrement, retiré à la fin. S'il est encore là au lancement de l'app,

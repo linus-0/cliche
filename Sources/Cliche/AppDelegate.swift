@@ -1,12 +1,15 @@
 import AppKit
 import Carbon
-import ServiceManagement
+import Combine
 import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var editors: [EditorWindowController] = []
-    private weak var launchAtLoginItem: NSMenuItem?
+    /// Réglages, accueil, enregistrements, aide.
+    private let windows = AppWindows()
+    private let library = RecordingLibrary()
+    private var settingsObserver: AnyCancellable?
     private var isCapturing = false
     /// Raccourcis globaux que macOS a refusé d'enregistrer (ex. « ⌃⇧2 »).
     private var unavailableHotKeys: [String] = []
@@ -20,7 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private weak var recentRecordingsItem: NSMenuItem?
     /// Coin haut gauche du prochain éditeur ouvert en cascade.
     private var cascadePoint = NSPoint.zero
-    static let recordingCountdown = 3
 
     private enum Keys {
         static let welcomeShown = "app.welcomeShown"
@@ -41,10 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSApp.mainMenu = MainMenu.build()
         TemporaryFiles.purge()
-        registerHotKeys()
+        windows.onChange = { [weak self] in self?.updateActivationPolicy() }
         setupStatusItem()
+        applyShortcuts()
+        // Raccourcis modifiés dans les Réglages : on les réenregistre et on met les menus à jour.
+        settingsObserver = AppSettings.shared.$shortcuts.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.applyShortcuts() }
+        }
         DispatchQueue.main.async { self.showWelcomeIfNeeded() }
         recoverInterruptedRecordings()
+        UpdateChecker.checkAtLaunchIfNeeded()
     }
 
     /// Quitter pendant un enregistrement : on termine d'abord le fichier, sinon la vidéo serait perdue.
@@ -66,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { @MainActor in
             RecordingStore.removeEmptyFolders()
             let recovered = await RecordingRecovery.recoverInterrupted()
+            // Nettoyage automatique choisi dans les Réglages : les vieux enregistrements partent à la corbeille.
+            RecordingStore.trashRecordings(olderThan: AppSettings.shared.retentionDays,
+                                           keeping: Set(recovered.map(\.lastPathComponent)))
             guard let folder = recovered.last else { return }
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
@@ -114,7 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = image
             button.toolTip = "Cliché — captures d'écran"
         }
+        statusItem = item
+        rebuildStatusMenu()
+    }
 
+    /// (Re)construit le menu de l'icône : il affiche les raccourcis en vigueur.
+    private func rebuildStatusMenu() {
         let menu = NSMenu()
         menu.delegate = self
         if !unavailableHotKeys.isEmpty {
@@ -123,16 +139,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                         + unavailableHotKeys.joined(separator: ", "),
                                      action: nil, keyEquivalent: "")
             warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
-            warning.toolTip = "macOS a refusé ce raccourci, sans doute déjà pris par une autre app. Le menu, lui, fonctionne."
+            warning.toolTip = "macOS a refusé ce raccourci, sans doute déjà pris par une autre app. Choisis-en un autre dans les Réglages ; le menu, lui, fonctionne."
             menu.addItem(warning)
             menu.addItem(.separator())
         }
-        menu.addItem(menuItem("Capturer une zone", #selector(captureArea(_:)), key: "1", symbol: "rectangle.dashed"))
-        menu.addItem(menuItem("Capturer une fenêtre", #selector(captureWindow(_:)), key: "2", symbol: "macwindow"))
-        menu.addItem(menuItem("Capturer l'écran entier", #selector(captureScreen(_:)), key: "3", symbol: "display"))
-        menu.addItem(menuItem("Capturer la page web", #selector(captureWebPage(_:)), key: "4", symbol: "globe"))
+        menu.addItem(actionItem(.captureArea, #selector(captureArea(_:))))
+        menu.addItem(actionItem(.captureWindow, #selector(captureWindow(_:))))
+        menu.addItem(actionItem(.captureScreen, #selector(captureScreen(_:))))
+        menu.addItem(actionItem(.captureWebPage, #selector(captureWebPage(_:))))
         menu.addItem(.separator())
-        menu.addItem(menuItem("Enregistrer une vidéo de l'écran…", #selector(recordScreen(_:)), key: "5", symbol: "record.circle"))
+        menu.addItem(actionItem(.record, #selector(recordScreen(_:)), title: "Enregistrer une vidéo de l'écran…"))
         let recent = NSMenuItem(title: "Enregistrements récents", action: nil, keyEquivalent: "")
         recent.image = NSImage(systemSymbolName: "film.stack", accessibilityDescription: nil)
         recent.submenu = NSMenu()
@@ -142,16 +158,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(menuItem("Ouvrir une image ou une vidéo…", #selector(openImage(_:)), symbol: "photo.on.rectangle"))
         menu.addItem(menuItem("Image du presse-papiers", #selector(pasteFromClipboard(_:)), symbol: "doc.on.clipboard"))
         menu.addItem(.separator())
-        let login = menuItem("Ouvrir à la connexion", #selector(toggleLaunchAtLogin(_:)))
-        menu.addItem(login)
-        launchAtLoginItem = login
-        menu.addItem(menuItem("Autoriser l'enregistrement de l'écran…", #selector(openPrivacySettings(_:))))
+        menu.addItem(menuItem("Réglages…", #selector(showSettings(_:)), key: ",", modifiers: [.command], symbol: "gearshape"))
+        menu.addItem(menuItem("Prise en main et autorisations…", #selector(showWelcome(_:)), symbol: "hand.wave"))
+        menu.addItem(menuItem("Raccourcis clavier", #selector(showShortcuts(_:)), symbol: "keyboard"))
         menu.addItem(.separator())
+        if UpdateChecker.isConfigured {
+            menu.addItem(menuItem("Rechercher une mise à jour…", #selector(checkForUpdates(_:))))
+        }
+        menu.addItem(menuItem("Créer un rapport de diagnostic…", #selector(runDiagnostic(_:))))
         menu.addItem(menuItem("À propos de Cliché", #selector(showAbout(_:))))
+        menu.addItem(.separator())
         menu.addItem(menuItem("Quitter Cliché", #selector(quit(_:)), key: "q", modifiers: [.command]))
-        item.menu = menu
         statusMenu = menu
-        statusItem = item
+        // Pendant un enregistrement, l'icône est un bouton d'arrêt : elle retrouvera son menu à la fin.
+        if recorder == nil { statusItem?.menu = menu }
+    }
+
+    /// Élément de menu d'une action à raccourci global, avec le raccourci en vigueur.
+    private func actionItem(_ action: ShortcutAction, _ selector: Selector, title: String? = nil) -> NSMenuItem {
+        let shortcut = AppSettings.shared.shortcut(for: action)
+        var text = title ?? action.title
+        // Une touche sans caractère simple (F5, flèche…) ne s'affiche pas toute seule dans un menu.
+        if let shortcut, shortcut.menuKey == nil { text += "   (\(shortcut.display))" }
+        return menuItem(text, selector, key: shortcut?.menuKey ?? "", modifiers: shortcut?.modifierFlags ?? [],
+                        symbol: action.symbol)
     }
 
     private func menuItem(_ title: String,
@@ -167,7 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        launchAtLoginItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         rebuildRecentRecordingsMenu()
     }
 
@@ -185,25 +214,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             submenu.addItem(NSMenuItem(title: "Aucun enregistrement", action: nil, keyEquivalent: ""))
         }
         submenu.addItem(.separator())
+        let all = NSMenuItem(title: "Tous les enregistrements…", action: #selector(showLibrary(_:)), keyEquivalent: "")
+        all.target = self
+        submenu.addItem(all)
         let reveal = NSMenuItem(title: "Ouvrir le dossier des enregistrements", action: #selector(revealRecordings(_:)), keyEquivalent: "")
         reveal.target = self
         submenu.addItem(reveal)
     }
 
-    // MARK: - Raccourcis globaux (⌃⇧1 à ⌃⇧5)
+    // MARK: - Raccourcis globaux (⌃⇧1 à ⌃⇧5 par défaut, modifiables dans les Réglages)
 
-    private func registerHotKeys() {
-        let modifiers = controlKey | shiftKey
-        let shortcuts: [(keyCode: Int, label: String, action: () -> Void)] = [
-            (kVK_ANSI_1, "⌃⇧1", { [weak self] in self?.startCapture(.area) }),
-            (kVK_ANSI_2, "⌃⇧2", { [weak self] in self?.startCapture(.window) }),
-            (kVK_ANSI_3, "⌃⇧3", { [weak self] in self?.startCapture(.screen) }),
-            (kVK_ANSI_4, "⌃⇧4", { [weak self] in self?.startWebPageCapture() }),
-            (kVK_ANSI_5, "⌃⇧5", { [weak self] in self?.toggleRecording() })
-        ]
-        for shortcut in shortcuts
-        where !HotKeyCenter.shared.register(keyCode: shortcut.keyCode, modifiers: modifiers, handler: shortcut.action) {
-            unavailableHotKeys.append(shortcut.label)
+    /// Enregistre les raccourcis des réglages auprès de macOS, puis met les menus à jour.
+    private func applyShortcuts() {
+        HotKeyCenter.shared.unregisterAll()
+        unavailableHotKeys = []
+        for action in ShortcutAction.allCases {
+            guard let shortcut = AppSettings.shared.shortcut(for: action) else { continue }
+            let registered = HotKeyCenter.shared.register(keyCode: Int(shortcut.keyCode), modifiers: Int(shortcut.modifiers)) { [weak self] in
+                self?.perform(action)
+            }
+            if !registered { unavailableHotKeys.append(shortcut.display) }
+        }
+        rebuildStatusMenu()
+        NSApp.mainMenu = MainMenu.build()
+    }
+
+    private func perform(_ action: ShortcutAction) {
+        switch action {
+        case .captureArea: startCapture(.area)
+        case .captureWindow: startCapture(.window)
+        case .captureScreen: startCapture(.screen)
+        case .captureWebPage: startWebPageCapture()
+        case .record: toggleRecording()
         }
     }
 
@@ -361,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func countdownThenRecord(_ target: RecordingTarget, on screen: NSScreen) {
         MainActor.assumeIsolated {
-            RecordingCountdown.run(on: screen, seconds: Self.recordingCountdown) { [weak self] finished in
+            RecordingCountdown.run(on: screen, seconds: AppSettings.shared.countdown) { [weak self] finished in
                 guard let self else { return }
                 guard finished else {
                     self.isPreparingRecording = false
@@ -381,7 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showMessage("Impossible de créer le dossier de l'enregistrement", detail: error.localizedDescription)
             return
         }
-        let recorder = ScreenRecorder(target: target, folder: folder)
+        let recorder = ScreenRecorder(target: target, folder: folder, fps: AppSettings.shared.framesPerSecond)
         recorder.onInterruption = { [weak self] error in
             guard let self, self.recorder === recorder else { return }
             // Le flux s'est arrêté tout seul : on garde ce qui a été enregistré.
@@ -445,8 +487,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Éditeur déjà ouvert sur cet enregistrement, s'il y en a un.
+    private func editor(forRecording folder: URL) -> EditorWindowController? {
+        let path = folder.standardizedFileURL.path
+        return editors.first { $0.doc.recordingFolder?.standardizedFileURL.path == path }
+    }
+
     /// Ouvre un enregistrement (qui vient d'être fait, ou un ancien) dans l'éditeur.
     func openRecording(folder: URL) {
+        // Déjà ouvert : on ramène sa fenêtre devant. Deux éditeurs sur le même enregistrement
+        // écraseraient chacun le montage de l'autre.
+        if let existing = editor(forRecording: folder) {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
         Task { @MainActor in
             do {
                 let contents = try RecordingStore.load(folder: folder)
@@ -489,9 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // exactement le précédent.
             cascadePoint = window.cascadeTopLeft(from: editors.count > 1 ? cascadePoint : .zero)
         }
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
+        updateActivationPolicy()
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -499,10 +552,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func editorDidClose(_ controller: EditorWindowController) {
         editors.removeAll { $0 === controller }
-        if editors.isEmpty {
-            cascadePoint = .zero
-            NSApp.setActivationPolicy(.accessory)
-        }
+        if editors.isEmpty { cascadePoint = .zero }
+        updateActivationPolicy()
+    }
+
+    /// L'app montre son icône dans le Dock (et sa barre des menus) tant qu'une de ses fenêtres est ouverte.
+    private func updateActivationPolicy() {
+        let wanted: NSApplication.ActivationPolicy = editors.isEmpty && windows.isEmpty ? .accessory : .regular
+        if NSApp.activationPolicy() != wanted { NSApp.setActivationPolicy(wanted) }
     }
 
     @objc func openImage(_ sender: Any?) {
@@ -585,22 +642,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pasteFromClipboard(sender)
     }
 
-    // MARK: - Divers
+    // MARK: - Fenêtres de l'app
 
-    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
-            }
-        } catch {
-            showMessage("Impossible de modifier l'ouverture à la connexion",
-                        detail: "\(error.localizedDescription)\n\nAstuce : place Cliché dans le dossier Applications, puis réessaie.")
+    @objc func showSettings(_ sender: Any?) {
+        windows.show(.settings, title: "Réglages de Cliché", size: NSSize(width: 560, height: 430)) {
+            SettingsView(settings: .shared)
         }
-        sender.state = service.status == .enabled ? .on : .off
     }
+
+    @objc func showWelcome(_ sender: Any?) {
+        windows.show(.welcome, title: "Prise en main", size: NSSize(width: 560, height: 540)) {
+            WelcomeView(settings: .shared,
+                        onOpenSettings: { [weak self] in self?.showSettings(nil) },
+                        onDone: { [weak self] in self?.windows.close(.welcome) })
+        }
+    }
+
+    @objc func showShortcuts(_ sender: Any?) {
+        windows.show(.shortcuts, title: "Raccourcis clavier", size: NSSize(width: 560, height: 600), resizable: true) {
+            ShortcutsHelpView(settings: .shared)
+        }
+    }
+
+    @objc func showLibrary(_ sender: Any?) {
+        windows.show(.library, title: "Enregistrements", size: NSSize(width: 840, height: 580), resizable: true) {
+            LibraryView(library: library,
+                        settings: .shared,
+                        onOpen: { [weak self] folder in self?.openRecording(folder: folder) },
+                        isOpen: { [weak self] folder in self?.editor(forRecording: folder) != nil },
+                        onOpenSettings: { [weak self] in self?.showSettings(nil) })
+        }
+        library.reload()
+    }
+
+    @objc private func checkForUpdates(_ sender: Any?) {
+        UpdateChecker.check(userInitiated: true)
+    }
+
+    /// Lance une deuxième copie de l'app en mode auto-test : elle écrit son rapport puis quitte.
+    @objc private func runDiagnostic(_ sender: Any?) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Créer un rapport de diagnostic ?"
+        alert.informativeText = """
+        Cliché va se tester pendant une trentaine de secondes : autorisations, capture de chaque écran, \
+        éditeur, page web, enregistrement vidéo. Des fenêtres d'essai vont s'ouvrir un instant.
+
+        Le rapport est un fichier texte (des mesures, aucune image). Il sera rangé sur le Bureau et montré \
+        dans le Finder : c'est ce fichier qu'il faut envoyer si quelque chose ne marche pas.
+        """
+        alert.addButton(withTitle: "Lancer le diagnostic")
+        alert.addButton(withTitle: "Annuler")
+        guard alert.runModal() == .alertFirstButtonReturn, let executable = Bundle.main.executableURL else { return }
+
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let report = desktop.appendingPathComponent("Diagnostic \(EditorWindowController.defaultFileName()).txt")
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--diagnostic", report.path]
+        process.terminationHandler = { _ in
+            DispatchQueue.main.async {
+                if FileManager.default.fileExists(atPath: report.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([report])
+                }
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            showMessage("Le diagnostic n'a pas pu démarrer", detail: error.localizedDescription)
+        }
+    }
+
+    // MARK: - Divers
 
     @objc func openPrivacySettings(_ sender: Any?) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
@@ -629,31 +744,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.runModal()
     }
 
+    /// Au tout premier lancement : l'écran de prise en main, avec l'état des autorisations.
     private func showWelcomeIfNeeded() {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: Keys.welcomeShown) else { return }
         defaults.set(true, forKey: Keys.welcomeShown)
-
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Cliché est prêt 📸"
-        alert.informativeText = """
-        L'app vit dans la barre des menus (icône viseur, en haut à droite).
-
-        ⌃⇧1   Capturer une zone (Espace pour passer en mode fenêtre)
-        ⌃⇧2   Capturer une fenêtre
-        ⌃⇧3   Capturer l'écran entier
-        ⌃⇧4   Capturer la page web du navigateur, sans onglets ni barre d'adresse
-        ⌃⇧5   Enregistrer une vidéo de l'écran (zooms automatiques sur les clics)
-
-        macOS va te demander l'autorisation d'enregistrer l'écran : accepte-la, puis relance Cliché.
-        """
-        alert.addButton(withTitle: "Autoriser maintenant")
-        alert.addButton(withTitle: "Plus tard")
-        if alert.runModal() == .alertFirstButtonReturn, !CGPreflightScreenCaptureAccess() {
-            defaults.set(true, forKey: Keys.askedScreenPermission)
-            _ = CGRequestScreenCaptureAccess()
-        }
+        showWelcome(nil)
     }
 }
 
@@ -666,17 +762,20 @@ enum MainMenu {
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "À propos de Cliché", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        add(appMenu, "Réglages…", #selector(AppDelegate.showSettings(_:)), ",")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Masquer Cliché", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quitter Cliché", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         attach(appMenu, to: main, title: "Cliché")
 
         let fileMenu = NSMenu(title: "Fichier")
-        add(fileMenu, "Capturer une zone", #selector(AppDelegate.captureArea(_:)), "1", [.control, .shift])
-        add(fileMenu, "Capturer une fenêtre", #selector(AppDelegate.captureWindow(_:)), "2", [.control, .shift])
-        add(fileMenu, "Capturer l'écran entier", #selector(AppDelegate.captureScreen(_:)), "3", [.control, .shift])
-        add(fileMenu, "Capturer la page web", #selector(AppDelegate.captureWebPage(_:)), "4", [.control, .shift])
-        add(fileMenu, "Enregistrer une vidéo de l'écran…", #selector(AppDelegate.recordScreen(_:)), "5", [.control, .shift])
+        addAction(fileMenu, .captureArea, #selector(AppDelegate.captureArea(_:)))
+        addAction(fileMenu, .captureWindow, #selector(AppDelegate.captureWindow(_:)))
+        addAction(fileMenu, .captureScreen, #selector(AppDelegate.captureScreen(_:)))
+        addAction(fileMenu, .captureWebPage, #selector(AppDelegate.captureWebPage(_:)))
+        addAction(fileMenu, .record, #selector(AppDelegate.recordScreen(_:)), title: "Enregistrer une vidéo de l'écran…")
+        add(fileMenu, "Tous les enregistrements…", #selector(AppDelegate.showLibrary(_:)), "")
         fileMenu.addItem(.separator())
         add(fileMenu, "Ouvrir une image ou une vidéo…", #selector(AppDelegate.openImage(_:)), "o")
         add(fileMenu, "Nouvelle depuis le presse-papiers", #selector(AppDelegate.pasteFromClipboard(_:)), "n")
@@ -697,6 +796,23 @@ enum MainMenu {
         add(editMenu, "Effacer toutes les annotations", #selector(EditorWindowController.clicheClearAnnotations(_:)), "")
         attach(editMenu, to: main, title: "Édition")
 
+        // Les touches des outils (une lettre, sans ⌘) sont rappelées dans le titre : en faire de vrais
+        // raccourcis de menu les déclencherait pendant qu'on tape le texte d'une annotation.
+        let toolsMenu = NSMenu(title: "Outils")
+        for tool in Tool.allCases {
+            let item = NSMenuItem(title: "\(tool.label)   (\(tool.key.uppercased()))",
+                                  action: #selector(EditorWindowController.clicheSelectTool(_:)), keyEquivalent: "")
+            item.representedObject = tool.rawValue
+            item.image = NSImage(systemSymbolName: tool.symbol, accessibilityDescription: nil)
+            toolsMenu.addItem(item)
+            if tool == .select || tool == .text || tool == .pixelate { toolsMenu.addItem(.separator()) }
+        }
+        toolsMenu.addItem(.separator())
+        let crop = NSMenuItem(title: "Recadrer à la souris   (K)", action: #selector(EditorWindowController.clicheCrop(_:)), keyEquivalent: "")
+        crop.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)
+        toolsMenu.addItem(crop)
+        attach(toolsMenu, to: main, title: "Outils")
+
         let viewMenu = NSMenu(title: "Présentation")
         add(viewMenu, "Agrandir", #selector(CanvasView.clicheZoomIn(_:)), "+")
         add(viewMenu, "Réduire", #selector(CanvasView.clicheZoomOut(_:)), "-")
@@ -710,7 +826,21 @@ enum MainMenu {
         attach(windowMenu, to: main, title: "Fenêtre")
         NSApp.windowsMenu = windowMenu
 
+        let helpMenu = NSMenu(title: "Aide")
+        add(helpMenu, "Raccourcis clavier", #selector(AppDelegate.showShortcuts(_:)), "/")
+        add(helpMenu, "Prise en main et autorisations…", #selector(AppDelegate.showWelcome(_:)), "")
+        attach(helpMenu, to: main, title: "Aide")
+        NSApp.helpMenu = helpMenu
+
         return main
+    }
+
+    /// Élément d'une action à raccourci global : il affiche le raccourci choisi dans les Réglages.
+    private static func addAction(_ menu: NSMenu, _ action: ShortcutAction, _ selector: Selector, title: String? = nil) {
+        let shortcut = AppSettings.shared.shortcut(for: action)
+        let item = NSMenuItem(title: title ?? action.title, action: selector, keyEquivalent: shortcut?.menuKey ?? "")
+        item.keyEquivalentModifierMask = shortcut?.modifierFlags ?? []
+        menu.addItem(item)
     }
 
     private static func add(_ menu: NSMenu,

@@ -100,7 +100,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                   window.attachedSheet == nil, self.doc.exportProgress == nil, !self.doc.isCropping,
                   !(window.firstResponder is NSText),
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
-            let step = event.modifierFlags.contains(.shift) ? 1.0 : 1.0 / 30
+            // Flèche : une image de l'enregistrement (1/30 ou 1/60 s) ; avec Maj : une seconde.
+            let frame = 1.0 / Double(max(self.doc.recordingInfo?.fps ?? 30, 1))
+            let step = event.modifierFlags.contains(.shift) ? 1.0 : frame
             if event.charactersIgnoringModifiers?.lowercased() == "c" {
                 // C : coupe le passage et le zoom à la tête de lecture.
                 if state.cut(atOutput: state.currentTime) {
@@ -184,11 +186,32 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         doc.clearAll()
     }
 
+    /// Menu Outils : l'outil est porté par l'élément de menu.
+    @objc func clicheSelectTool(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let tool = Tool(rawValue: name) else { return }
+        doc.tool = tool
+    }
+
+    @objc func clicheCrop(_ sender: Any?) {
+        guard !doc.isCropping else { return }
+        if let recording = doc.recording {
+            if recording.isPlaying { recording.togglePlay() }
+            doc.seek(to: recording.timeline.sourceTime(output: recording.currentTime))
+        }
+        doc.beginCropping()
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(clicheUndo(_:)): return doc.canUndo
         case #selector(clicheRedo(_:)): return doc.canRedo
         case #selector(clicheClearAnnotations(_:)): return !doc.annotations.isEmpty
+        case #selector(clicheSelectTool(_:)):
+            // Les outils de dessin ne servent pas dans l'éditeur d'un enregistrement.
+            let current = (menuItem.representedObject as? String) == doc.tool.rawValue
+            menuItem.state = current && doc.recording == nil ? .on : .off
+            return doc.recording == nil && !doc.isCropping
+        case #selector(clicheCrop(_:)): return !doc.isCropping && doc.exportProgress == nil
         default: return true
         }
     }
@@ -215,7 +238,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             pasteboard.setData(tiff, forType: .tiff)
         }
 
-        if doc.closeAfterCopy {
+        if AppSettings.shared.closeAfterCopy {
             NSSound(named: NSSound.Name("Pop"))?.play()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 self?.window?.close()
@@ -371,7 +394,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.writeObjects([url as NSURL])
-            if self.doc.closeAfterCopy {
+            if AppSettings.shared.closeAfterCopy {
                 NSSound(named: NSSound.Name("Pop"))?.play()
                 self.window?.close()
             } else {

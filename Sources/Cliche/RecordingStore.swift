@@ -8,7 +8,12 @@ enum RecordingStore {
         static let cursor = "recording.cursorSettings"
     }
 
+    /// Dossier des enregistrements : celui choisi dans les Réglages, sinon `~/Movies/Cliché`.
     static var baseFolder: URL {
+        AppSettings.shared.recordingsFolderURL ?? defaultBaseFolder
+    }
+
+    static var defaultBaseFolder: URL {
         let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies")
         return movies.appendingPathComponent("Cliché", isDirectory: true)
@@ -87,6 +92,44 @@ enum RecordingStore {
         try? data.write(to: folder.appendingPathComponent(RecordingFiles.edit), options: .atomic)
     }
 
+    /// Poids d'un dossier d'enregistrement sur le disque, en octets.
+    static func size(of folder: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileSizeKey, .isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            total += Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+        }
+        return total
+    }
+
+    /// Date d'un enregistrement : celle notée dans ses informations, sinon celle du dossier.
+    static func date(of folder: URL) -> Date {
+        if let data = try? Data(contentsOf: folder.appendingPathComponent(RecordingFiles.info)),
+           let info = try? decoder.decode(RecordingInfo.self, from: data) {
+            return info.createdAt
+        }
+        return (try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+    }
+
+    /// Met à la corbeille les enregistrements plus vieux que `days` jours. Renvoie ceux qui l'ont été.
+    /// `keeping` : dossiers à ne pas toucher (ouverts dans un éditeur).
+    @discardableResult
+    static func trashRecordings(olderThan days: Int, in base: URL = baseFolder, now: Date = Date(),
+                                keeping: Set<String> = []) -> [URL] {
+        guard days > 0 else { return [] }
+        let limit = now.addingTimeInterval(-Double(days) * 24 * 3600)
+        var trashed: [URL] = []
+        for folder in recent(limit: .max, in: base)
+        where !keeping.contains(folder.lastPathComponent) && date(of: folder) < limit {
+            if (try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)) != nil {
+                trashed.append(folder)
+            }
+        }
+        return trashed
+    }
+
     /// Enregistrements les plus récents d'abord.
     static func recent(limit: Int = 10, in base: URL = baseFolder) -> [URL] {
         let keys: [URLResourceKey] = [.creationDateKey, .isDirectoryKey]
@@ -153,7 +196,8 @@ enum RecordingStore {
         let files = FileManager.default
         guard let contents = try? files.contentsOfDirectory(atPath: folder.path) else { return false }
         let leftovers: Set<String> = [RecordingFiles.cursor, RecordingFiles.info, RecordingFiles.edit,
-                                      RecordingFiles.pending, RecordingFiles.journal, ".DS_Store"]
+                                      RecordingFiles.pending, RecordingFiles.journal, RecordingFiles.thumbnail,
+                                      ".DS_Store"]
         guard contents.allSatisfy({ leftovers.contains($0) }) else { return false }
         return (try? files.removeItem(at: folder)) != nil
     }

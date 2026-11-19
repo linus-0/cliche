@@ -264,6 +264,8 @@ extension Background: Codable {
 /// Réglages du cadre autour de la capture.
 struct FrameStyle: Equatable, Codable {
     var background: Background = .gradient(0)
+    /// Image de fond perso (identifiant dans `BackgroundLibrary`), quand `background` vaut `.image`.
+    var backgroundImageID: String?
     /// Marge autour de la capture, en points.
     var padding: Double = 64
     var cornerRadius: Double = 12

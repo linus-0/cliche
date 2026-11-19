@@ -49,6 +49,7 @@ struct DocumentSnapshot: Equatable {
 final class EditorDocument: ObservableObject {
     private enum Keys {
         static let background = "style.background"
+        static let backgroundImage = "style.backgroundImage"
         static let padding = "style.padding"
         static let radius = "style.radius"
         static let shadow = "style.shadow"
@@ -57,7 +58,6 @@ final class EditorDocument: ObservableObject {
         static let size = "annotation.size"
         static let filled = "annotation.filled"
         static let tool = "annotation.tool"
-        static let closeAfterCopy = "export.closeAfterCopy"
     }
 
     /// Image d'origine complète (pour une vidéo : l'image affichée à l'instant courant).
@@ -121,13 +121,13 @@ final class EditorDocument: ObservableObject {
 
     // Cadre
     @Published var background: Background {
-        didSet {
-            if background != .image {
-                UserDefaults.standard.set(background.storageString, forKey: Keys.background)
-            }
-        }
+        didSet { UserDefaults.standard.set(background.storageString, forKey: Keys.background) }
     }
+    /// Image de fond perso en cours, et son identifiant dans `BackgroundLibrary`.
     @Published var backgroundImage: CGImage?
+    @Published private(set) var backgroundImageID: String? {
+        didSet { UserDefaults.standard.set(backgroundImageID, forKey: Keys.backgroundImage) }
+    }
     @Published var padding: Double {
         didSet { UserDefaults.standard.set(padding, forKey: Keys.padding) }
     }
@@ -139,9 +139,6 @@ final class EditorDocument: ObservableObject {
     }
     @Published var aspect: AspectPreset {
         didSet { UserDefaults.standard.set(aspect.rawValue, forKey: Keys.aspect) }
-    }
-    @Published var closeAfterCopy: Bool {
-        didSet { UserDefaults.standard.set(closeAfterCopy, forKey: Keys.closeAfterCopy) }
     }
 
     private var undoStack: [DocumentSnapshot] = [] {
@@ -203,14 +200,25 @@ final class EditorDocument: ObservableObject {
         self.sizeLevel = defaults.object(forKey: Keys.size) as? Int ?? 1
         self.filled = defaults.bool(forKey: Keys.filled)
         var storedBackground = Background(storage: defaults.string(forKey: Keys.background) ?? "gradient:0")
-        if storedBackground == .image { storedBackground = .gradient(0) }
+        // L'image de fond perso de la dernière fois, si elle est toujours dans la bibliothèque.
+        var storedPicture: (image: CGImage, id: String)?
+        if storedBackground == .image {
+            if let id = defaults.string(forKey: Keys.backgroundImage), let picture = BackgroundLibrary.shared.image(id) {
+                storedPicture = (picture, id)
+            } else {
+                storedBackground = .gradient(0)
+            }
+        }
         self.background = storedBackground
         self.padding = defaults.object(forKey: Keys.padding) as? Double ?? 64
         self.cornerRadius = defaults.object(forKey: Keys.radius) as? Double ?? 12
         self.shadow = defaults.object(forKey: Keys.shadow) as? Double ?? 0.5
         self.aspect = AspectPreset(rawValue: defaults.string(forKey: Keys.aspect) ?? "") ?? .auto
-        self.closeAfterCopy = defaults.bool(forKey: Keys.closeAfterCopy)
         self.tool = Tool(rawValue: defaults.string(forKey: Keys.tool) ?? "") ?? .rectangle
+        if let storedPicture {
+            self.backgroundImage = storedPicture.image
+            self.backgroundImageID = storedPicture.id
+        }
 
         // Une seule pile d'annulation pour le montage, le cadre, le recadrage et les annotations.
         recording?.undoHooks = RecordingEditorState.UndoHooks(
@@ -412,7 +420,9 @@ final class EditorDocument: ObservableObject {
     }
 
     func newAnnotation(kind: Tool) -> Annotation {
-        Annotation(kind: kind, color: color, size: sizeLevel, filled: filled)
+        // Une couleur perso qui sert vraiment rejoint les pastilles de la barre du haut.
+        if kind.usesColor { AppSettings.shared.rememberColor(color) }
+        return Annotation(kind: kind, color: color, size: sizeLevel, filled: filled)
     }
 
     func add(_ annotation: Annotation) {
@@ -462,16 +472,36 @@ final class EditorDocument: ObservableObject {
     /// Fond, marge, coins, ombre et format, lus et modifiés d'un bloc.
     var style: FrameStyle {
         get {
-            FrameStyle(background: background, padding: padding, cornerRadius: cornerRadius,
-                       shadow: shadow, aspect: aspect)
+            FrameStyle(background: background, backgroundImageID: background == .image ? backgroundImageID : nil,
+                       padding: padding, cornerRadius: cornerRadius, shadow: shadow, aspect: aspect)
         }
         set {
+            // L'image d'abord : elle doit être en place quand le fond passe à « image ».
+            if newValue.background == .image, let id = newValue.backgroundImageID, id != backgroundImageID,
+               let picture = BackgroundLibrary.shared.image(id) {
+                backgroundImage = picture
+                backgroundImageID = id
+            }
             if background != newValue.background { background = newValue.background }
             if padding != newValue.padding { padding = newValue.padding }
             if cornerRadius != newValue.cornerRadius { cornerRadius = newValue.cornerRadius }
             if shadow != newValue.shadow { shadow = newValue.shadow }
             if aspect != newValue.aspect { aspect = newValue.aspect }
         }
+    }
+
+    /// Prend pour fond une image de la bibliothèque.
+    func setBackgroundImage(id: String) {
+        updateStyle("fond") {
+            $0.background = .image
+            $0.backgroundImageID = id
+        }
+    }
+
+    /// Applique un préréglage de style (et ses couleurs perso, s'il en a).
+    func applyPreset(_ preset: StylePreset) {
+        updateStyle("préréglage") { $0 = preset.style }
+        if let palette = preset.palette { AppSettings.shared.setCustomColors(palette) }
     }
 
     /// Modifie le cadre depuis l'interface, de façon annulable. `key` nomme le réglage : des changements

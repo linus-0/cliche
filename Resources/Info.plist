@@ -31,7 +31,11 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Cliché — usage personnel</string>
+    <string>Cliché</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Cliché enregistre ta voix quand tu actives le micro pour un enregistrement d'écran.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Cliché te filme quand tu actives la caméra pour un enregistrement d'écran.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

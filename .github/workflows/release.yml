@@ -1,0 +1,95 @@
+# Fabrique l'image disque (.dmg) de Cliché à distribuer à l'équipe.
+#
+# Se lance : à la main (onglet Actions › « Version à distribuer » › Run workflow), quand on pousse
+# une étiquette « v2.1.0 », et quand les scripts de fabrication changent (pour vérifier qu'ils marchent).
+#
+# Sans secrets, l'app est signée localement : macOS la bloque au premier lancement sur les autres Mac
+# (clic droit › Ouvrir). Avec les secrets ci-dessous (Settings › Secrets and variables › Actions),
+# elle est signée « Developer ID » et validée par Apple :
+#   MACOS_CERTIFICATE_P12        certificat « Developer ID Application » exporté en .p12, encodé en base64
+#   MACOS_CERTIFICATE_PASSWORD   mot de passe choisi à l'export du .p12
+#   SIGN_IDENTITY                "Developer ID Application: Prénom Nom (ABCDE12345)"
+#   NOTARY_APPLE_ID              identifiant Apple du compte développeur
+#   NOTARY_TEAM_ID               identifiant de l'équipe (ABCDE12345)
+#   NOTARY_PASSWORD              « mot de passe pour app » créé sur account.apple.com
+# Variable facultative (onglet Variables) : UPDATE_FEED_URL, l'adresse du fichier de mise à jour.
+name: Version à distribuer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    # (Pour une étiquette, GitHub ne regarde pas les chemins : elle lance toujours la fabrication.)
+    paths:
+      - build.sh
+      - release.sh
+      - VERSION
+      - Resources/**
+      - .github/workflows/release.yml
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    name: Image disque
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tout l'historique : le numéro de build est le nombre de commits
+
+      - name: Certificat de signature
+        if: env.HAS_CERTIFICATE == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signature.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificat.p12"
+          security import "$RUNNER_TEMP/certificat.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/certificat.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychain -d user -s "$KEYCHAIN"
+          if [ -n "$NOTARY_APPLE_ID" ]; then
+            xcrun notarytool store-credentials "cliche" --apple-id "$NOTARY_APPLE_ID" \
+              --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --keychain "$KEYCHAIN"
+            echo "NOTARY_PROFILE=cliche" >> "$GITHUB_ENV"
+          fi
+
+      - name: Fabrication
+        env:
+          SIGN_IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+        run: |
+          set -o pipefail
+          ./release.sh 2>&1 | tee release.log | grep -vE "^\[[0-9]+/[0-9]+\]|^Building for|^Compiling|^Build complete" | tail -n 60
+          ls -lh build/*.dmg build/version.json
+          lipo -archs "build/Cliché.app/Contents/MacOS/Cliche"
+          codesign --verify --deep --strict --verbose=2 "build/Cliché.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "build/Cliché.app/Contents/Info.plist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cliche-dmg
+          path: |
+            build/*.dmg
+            build/version.json
+          retention-days: 30
+
+      - name: Publication (étiquette v…)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/*.dmg build/version.json --title "Cliché ${GITHUB_REF_NAME#v}" --generate-notes

@@ -1,0 +1,301 @@
+import AppKit
+import Carbon
+import Combine
+
+// Réglages de l'app et raccourcis clavier globaux, modifiables dans la fenêtre Réglages (⌘,).
+
+// MARK: - Raccourcis
+
+/// Les actions qu'on peut déclencher depuis n'importe quelle app.
+enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
+    case captureArea, captureWindow, captureScreen, captureWebPage, record
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .captureArea: return "Capturer une zone"
+        case .captureWindow: return "Capturer une fenêtre"
+        case .captureScreen: return "Capturer l'écran entier"
+        case .captureWebPage: return "Capturer la page web"
+        case .record: return "Enregistrer une vidéo de l'écran"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .captureArea: return "rectangle.dashed"
+        case .captureWindow: return "macwindow"
+        case .captureScreen: return "display"
+        case .captureWebPage: return "globe"
+        case .record: return "record.circle"
+        }
+    }
+
+    /// ⌃⇧1 à ⌃⇧5.
+    var defaultShortcut: Shortcut {
+        let key: Int
+        switch self {
+        case .captureArea: key = kVK_ANSI_1
+        case .captureWindow: key = kVK_ANSI_2
+        case .captureScreen: key = kVK_ANSI_3
+        case .captureWebPage: key = kVK_ANSI_4
+        case .record: key = kVK_ANSI_5
+        }
+        return Shortcut(keyCode: UInt32(key), modifiers: UInt32(controlKey | shiftKey))
+    }
+}
+
+/// Une combinaison de touches : touche physique et modificateurs au format Carbon
+/// (`cmdKey`, `shiftKey`, `optionKey`, `controlKey`).
+struct Shortcut: Codable, Equatable, Hashable {
+    var keyCode: UInt32
+    var modifiers: UInt32
+
+    init(keyCode: UInt32, modifiers: UInt32) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+    }
+
+    /// Combinaison tapée au clavier ; nil si elle ne peut pas servir de raccourci global.
+    /// Il faut au moins ⌘, ⌃ ou ⌥ (une lettre seule, même avec Maj, empêcherait d'écrire),
+    /// sauf pour les touches de fonction F1 à F12.
+    init?(event: NSEvent) {
+        self.init(keyCode: UInt32(event.keyCode), flags: event.modifierFlags)
+    }
+
+    init?(keyCode: UInt32, flags: NSEvent.ModifierFlags) {
+        var carbon: UInt32 = 0
+        if flags.contains(.command) { carbon |= UInt32(cmdKey) }
+        if flags.contains(.shift) { carbon |= UInt32(shiftKey) }
+        if flags.contains(.option) { carbon |= UInt32(optionKey) }
+        if flags.contains(.control) { carbon |= UInt32(controlKey) }
+        let strong = UInt32(cmdKey | optionKey | controlKey)
+        guard carbon & strong != 0 || KeyNames.isFunctionKey(keyCode) else { return nil }
+        self.init(keyCode: keyCode, modifiers: carbon)
+    }
+
+    var modifierFlags: NSEvent.ModifierFlags {
+        var flags: NSEvent.ModifierFlags = []
+        if modifiers & UInt32(cmdKey) != 0 { flags.insert(.command) }
+        if modifiers & UInt32(shiftKey) != 0 { flags.insert(.shift) }
+        if modifiers & UInt32(optionKey) != 0 { flags.insert(.option) }
+        if modifiers & UInt32(controlKey) != 0 { flags.insert(.control) }
+        return flags
+    }
+
+    /// « ⌃⇧1 » : les modificateurs dans l'ordre habituel de macOS, puis la touche.
+    var display: String {
+        var text = ""
+        if modifiers & UInt32(controlKey) != 0 { text += "⌃" }
+        if modifiers & UInt32(optionKey) != 0 { text += "⌥" }
+        if modifiers & UInt32(shiftKey) != 0 { text += "⇧" }
+        if modifiers & UInt32(cmdKey) != 0 { text += "⌘" }
+        return text + KeyNames.name(for: keyCode)
+    }
+
+    /// Caractère à donner à un élément de menu pour qu'il affiche ce raccourci ;
+    /// nil si la touche n'a pas de caractère simple (flèches, touches de fonction…).
+    var menuKey: String? {
+        let name = KeyNames.name(for: keyCode)
+        return name.count == 1 && name != " " ? name.lowercased() : nil
+    }
+}
+
+/// Noms des touches, pour afficher un raccourci.
+enum KeyNames {
+    private static let special: [Int: String] = [
+        kVK_Space: "Espace", kVK_Return: "↩", kVK_ANSI_KeypadEnter: "⌤", kVK_Tab: "⇥",
+        kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Escape: "⎋",
+        kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
+        kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟",
+        kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
+        kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12"
+    ]
+
+    /// La rangée des chiffres s'affiche toujours en chiffres, comme le fait macOS pour ses propres
+    /// raccourcis : sur un clavier AZERTY, la touche « & » y porte bien le 1.
+    private static let digits: [Int: String] = [
+        kVK_ANSI_0: "0", kVK_ANSI_1: "1", kVK_ANSI_2: "2", kVK_ANSI_3: "3", kVK_ANSI_4: "4",
+        kVK_ANSI_5: "5", kVK_ANSI_6: "6", kVK_ANSI_7: "7", kVK_ANSI_8: "8", kVK_ANSI_9: "9"
+    ]
+
+    static func isFunctionKey(_ keyCode: UInt32) -> Bool {
+        special[Int(keyCode)]?.hasPrefix("F") ?? false
+    }
+
+    static func name(for keyCode: UInt32) -> String {
+        if let name = special[Int(keyCode)] ?? digits[Int(keyCode)] { return name }
+        if let character = character(for: keyCode), !character.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return character.uppercased()
+        }
+        return "touche \(keyCode)"
+    }
+
+    /// Caractère que produit la touche avec la disposition de clavier en cours
+    /// (« A » pour la touche située à la place du Q sur un clavier AZERTY).
+    private static func character(for keyCode: UInt32) -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let layoutData = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        var deadKeys: UInt32 = 0
+        var length = 0
+        var characters = [UniChar](repeating: 0, count: 4)
+        let status = layoutData.withUnsafeBytes { buffer -> OSStatus in
+            guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
+            return UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                  OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeys, characters.count, &length, &characters)
+        }
+        guard status == noErr, length > 0 else { return nil }
+        return String(utf16CodeUnits: characters, count: length)
+    }
+}
+
+// MARK: - Réglages
+
+/// Réglages de l'app, gardés d'un lancement à l'autre. Lus et modifiés sur le fil principal.
+final class AppSettings: ObservableObject {
+    static let shared = AppSettings()
+
+    private enum Keys {
+        static let shortcuts = "settings.shortcuts"
+        static let closeAfterCopy = "export.closeAfterCopy"
+        static let countdown = "recording.countdown"
+        static let framesPerSecond = "recording.framesPerSecond"
+        static let recordingsFolder = "recording.folder"
+        static let retentionDays = "recording.retentionDays"
+        static let checksForUpdates = "updates.checkAtLaunch"
+        static let customColors = "annotation.customColors"
+    }
+
+    static let countdownChoices = [0, 3, 5, 10]
+    static let frameRateChoices = [30, 60]
+    /// Durées de conservation proposées, en jours (0 : garder).
+    static let retentionChoices = [0, 7, 30, 90]
+    static let maximumCustomColors = 4
+
+    private let defaults: UserDefaults
+
+    /// Raccourci de chaque action ; une action absente n'a pas de raccourci.
+    @Published private(set) var shortcuts: [ShortcutAction: Shortcut]
+
+    @Published var closeAfterCopy: Bool {
+        didSet { defaults.set(closeAfterCopy, forKey: Keys.closeAfterCopy) }
+    }
+    /// Compte à rebours avant un enregistrement, en secondes (0 : départ immédiat).
+    @Published var countdown: Int {
+        didSet { defaults.set(countdown, forKey: Keys.countdown) }
+    }
+    /// Cadence des enregistrements : 30 ou 60 images par seconde.
+    @Published var framesPerSecond: Int {
+        didSet { defaults.set(framesPerSecond, forKey: Keys.framesPerSecond) }
+    }
+    /// Dossier des enregistrements choisi par l'utilisateur ; nil : `~/Movies/Cliché`.
+    @Published var recordingsFolderPath: String? {
+        didSet { defaults.set(recordingsFolderPath, forKey: Keys.recordingsFolder) }
+    }
+    /// Les enregistrements plus vieux que cela sont mis à la corbeille au lancement (0 : jamais).
+    @Published var retentionDays: Int {
+        didSet { defaults.set(retentionDays, forKey: Keys.retentionDays) }
+    }
+    @Published var checksForUpdates: Bool {
+        didSet { defaults.set(checksForUpdates, forKey: Keys.checksForUpdates) }
+    }
+    /// Couleurs d'annotation perso déjà utilisées, la plus récente en premier.
+    @Published private(set) var customColors: [RGBA]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        shortcuts = Self.loadShortcuts(defaults)
+        closeAfterCopy = defaults.bool(forKey: Keys.closeAfterCopy)
+        let storedCountdown = defaults.object(forKey: Keys.countdown) as? Int ?? 3
+        countdown = Self.countdownChoices.contains(storedCountdown) ? storedCountdown : 3
+        let storedRate = defaults.object(forKey: Keys.framesPerSecond) as? Int ?? 30
+        framesPerSecond = Self.frameRateChoices.contains(storedRate) ? storedRate : 30
+        recordingsFolderPath = defaults.string(forKey: Keys.recordingsFolder)
+        retentionDays = max(0, defaults.integer(forKey: Keys.retentionDays))
+        checksForUpdates = defaults.object(forKey: Keys.checksForUpdates) as? Bool ?? true
+        customColors = (defaults.stringArray(forKey: Keys.customColors) ?? []).compactMap { RGBA(hexString: $0) }
+    }
+
+    // MARK: Raccourcis
+
+    func shortcut(for action: ShortcutAction) -> Shortcut? {
+        shortcuts[action]
+    }
+
+    /// Attribue un raccourci à une action (nil : aucun). Si une autre action l'utilisait, elle le perd :
+    /// une combinaison ne peut déclencher qu'une seule chose.
+    func setShortcut(_ shortcut: Shortcut?, for action: ShortcutAction) {
+        var updated = shortcuts
+        if let shortcut {
+            for (other, existing) in updated where other != action && existing == shortcut {
+                updated[other] = nil
+            }
+        }
+        updated[action] = shortcut
+        guard updated != shortcuts else { return }
+        shortcuts = updated
+        saveShortcuts()
+    }
+
+    func resetShortcuts() {
+        var original: [ShortcutAction: Shortcut] = [:]
+        for action in ShortcutAction.allCases { original[action] = action.defaultShortcut }
+        guard original != shortcuts else { return }
+        shortcuts = original
+        defaults.removeObject(forKey: Keys.shortcuts)
+    }
+
+    /// Sur le disque : une entrée par action, `null` pour une action sans raccourci. Une action absente
+    /// (ajoutée par une version plus récente de l'app) prend son raccourci d'origine.
+    private static func loadShortcuts(_ defaults: UserDefaults) -> [ShortcutAction: Shortcut] {
+        let stored = defaults.data(forKey: Keys.shortcuts)
+            .flatMap { try? JSONDecoder().decode([String: Shortcut?].self, from: $0) } ?? [:]
+        var result: [ShortcutAction: Shortcut] = [:]
+        for action in ShortcutAction.allCases {
+            if let entry = stored[action.rawValue] {
+                result[action] = entry
+            } else {
+                result[action] = action.defaultShortcut
+            }
+        }
+        return result
+    }
+
+    private func saveShortcuts() {
+        var stored: [String: Shortcut?] = [:]
+        for action in ShortcutAction.allCases { stored[action.rawValue] = .some(shortcuts[action]) }
+        if let data = try? JSONEncoder().encode(stored) {
+            defaults.set(data, forKey: Keys.shortcuts)
+        }
+    }
+
+    // MARK: Dossier des enregistrements
+
+    var recordingsFolderURL: URL? {
+        recordingsFolderPath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    // MARK: Couleurs perso
+
+    /// Retient une couleur perso qui vient de servir (les couleurs de la palette de base n'ont pas à l'être).
+    func rememberColor(_ color: RGBA) {
+        let opaque = color.withAlpha(1)
+        let hex = opaque.hexString
+        guard !RGBA.annotationPalette.contains(where: { $0.hexString == hex }) else { return }
+        var colors = customColors.filter { $0.hexString != hex }
+        colors.insert(opaque, at: 0)
+        setCustomColors(Array(colors.prefix(Self.maximumCustomColors)))
+    }
+
+    func forgetColor(_ color: RGBA) {
+        setCustomColors(customColors.filter { $0.hexString != color.hexString })
+    }
+
+    func setCustomColors(_ colors: [RGBA]) {
+        guard colors.map(\.hexString) != customColors.map(\.hexString) else { return }
+        customColors = colors
+        defaults.set(colors.map(\.hexString), forKey: Keys.customColors)
+    }
+}
