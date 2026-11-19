@@ -186,7 +186,8 @@ final class EditorDocument: ObservableObject {
                                  duration: video.duration, fps: Int(min(max(rate, 1), 120)),
                                  kind: RecordingInfo.importedKind, createdAt: Date())
         self.init(video: video, firstFrame: firstFrame, info: info, track: .empty, folder: nil,
-                  edit: RecordingEdit(), defaults: defaults)
+                  edit: RecordingEdit(zoom: RecordingStore.defaultZoom, cursor: RecordingStore.defaultCursor),
+                  defaults: defaults)
     }
 
     /// Enregistrement d'écran fait par Cliché. `edit` : montage sauvegardé lors d'une ouverture précédente.
@@ -337,9 +338,14 @@ final class EditorDocument: ObservableObject {
             .dropFirst()
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
             .sink { [weak self] edit in
-                RecordingStore.defaultZoom = edit.zoom
-                RecordingStore.defaultCursor = edit.cursor
-                if let folder = self?.recordingFolder { RecordingStore.save(edit, in: folder) }
+                guard let self else { return }
+                // Les réglages des zooms et du curseur sont repris pour le prochain enregistrement — pas ceux
+                // d'une vidéo importée, qui n'a pas de curseur et part de réglages neutres.
+                if self.recordingInfo?.isImported != true {
+                    if RecordingStore.defaultZoom != edit.zoom { RecordingStore.defaultZoom = edit.zoom }
+                    if RecordingStore.defaultCursor != edit.cursor { RecordingStore.defaultCursor = edit.cursor }
+                }
+                if let folder = self.recordingFolder { RecordingStore.save(edit, in: folder) }
             }
             .store(in: &recordingObservers)
     }
@@ -447,6 +453,9 @@ final class EditorDocument: ObservableObject {
     func seek(to seconds: Double) {
         guard let video else { return }
         currentTime = max(0, min(seconds, video.duration))
+        // Une annotation qui n'est pas visible à cet instant ne reste pas sélectionnée (ses poignées
+        // flotteraient sur l'image sans elle).
+        if let selected, !isShown(selected) { selectedID = nil }
         pendingTime = currentTime
         guard frameTask == nil else { return }
         frameTask = Task { @MainActor [weak self] in
@@ -665,15 +674,29 @@ final class EditorDocument: ObservableObject {
     }
 
     /// L'annotation sélectionnée apparaît (ou disparaît) à l'instant affiché.
+    /// Une image de marge de chaque côté : l'image affichée est toujours couverte, même si la tête de
+    /// lecture tombe entre deux images (important pour un cache posé sur une information à ne pas montrer).
     func setSelectedStartHere() {
         guard let selected else { return }
-        setTiming(of: selected.id, start: currentTime, end: selected.end.map { max($0, currentTime + Annotation.minimumDuration) })
+        let start = currentTime - frameDuration
+        setTiming(of: selected.id, start: start, end: selected.end.map { max($0, currentTime + Annotation.minimumDuration) })
     }
 
     func setSelectedEndHere() {
         guard let selected else { return }
-        setTiming(of: selected.id, start: selected.start.map { min($0, currentTime - Annotation.minimumDuration) }, end: currentTime)
+        let end = currentTime + frameDuration
+        setTiming(of: selected.id, start: selected.start.map { min($0, currentTime - Annotation.minimumDuration) }, end: end)
     }
+
+    /// Durée d'une image de la vidéo, en secondes.
+    var frameDuration: Double {
+        if let fps = recordingInfo?.fps, fps > 0 { return 1 / Double(fps) }
+        if let rate = video?.frameRate, rate > 0 { return 1 / Double(rate) }
+        return 1.0 / 30
+    }
+
+    /// Ce dont dépend l'image de la vidéo montée : tant que rien de cela ne change, inutile de la recalculer.
+    var renderState: DocumentSnapshot { snapshot() }
 
     /// L'annotation sélectionnée redevient visible pendant toute la vidéo.
     func clearSelectedTiming() {

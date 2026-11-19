@@ -1,135 +1,315 @@
 # Cliché
 
-Une app macOS de captures d'écran « embellies », dans l'esprit de Xnapper.
+Une app macOS de captures d'écran « embellies », dans l'esprit de Xnapper, qui enregistre aussi l'écran en vidéo. Elle vit dans la barre des menus : cherche l'icône viseur, en haut à droite de l'écran.
 
-- **Vidéo de l'écran** : enregistre l'écran entier, une zone ou la page d'un site, puis monte la vidéo : zooms automatiques sur les clics, curseur redessiné à la taille voulue, coupes, accélérés, export MP4 ou GIF.
-- **Page web seule** : capture le site affiché dans Chrome (ou Safari, Arc, Brave, Edge, Firefox), sans onglets, barre d'adresse ni favoris.
-- **Fonds** : dégradés, couleur unie, image perso ou transparent.
-- **Cadre** : marge, coins arrondis, ombre, format (16:9, 1:1…).
-- **Annotations** : rectangles, rectangles arrondis, ellipses, flèches, texte, focus, flou, pixellisation, étapes numérotées, crayon et surligneur.
-- **Export** : copier dans le presse-papiers ou enregistrer en PNG / JPEG, en pleine résolution Retina.
-- **Vidéo** : importe un enregistrement d'écran (MP4, MOV…) et applique-lui le même fond, le même cadre et les mêmes annotations. Tu peux aussi le découper (début / fin), couper le son et l'exporter en MP4.
-- **Recadrage** : retire automatiquement les bandes noires ou les marges unies, ou règle chaque bord à la main. Marche pour les images comme pour les vidéos.
+- **Captures** : une zone, une fenêtre, l'écran entier, ou la page d'un site sans onglets ni barre d'adresse.
+- **Éditeur d'images** : fond, cadre, recadrage, annotations, export PNG ou JPEG.
+- **Vidéo de l'écran** : écran entier, fenêtre, zone ou page web, avec ta voix, le son du Mac et ta caméra si tu veux.
+- **Éditeur vidéo** : coupes, accélérés, zooms automatiques sur les clics, curseur redessiné, annotations, export MP4 ou GIF.
+- **Styles d'équipe** : un préréglage de cadre s'exporte dans un fichier, pour que tout le monde ait le même rendu.
+- **Historique** : captures et enregistrements se rouvrent plus tard, tels que tu les as laissés.
+
+Cliché n'envoie rien sur Internet. Son seul accès au réseau est la recherche de mise à jour, et seulement si ta copie a été fabriquée avec une adresse de mise à jour (voir « 5. Mises à jour »).
+
+Ce README suit l'ordre d'utilisation : installer, capturer, annoter, enregistrer, monter. « Partager l'app avec l'équipe » s'adresse à la personne qui distribue l'app ; la fin, à ceux qui touchent au code.
 
 ---
 
-## Installation (2 minutes)
+## Installation
 
-**Prérequis** : macOS 14 (Sonoma) ou plus récent, et les outils de développement Apple. Xcode complet n'est pas nécessaire.
+**Prérequis** : macOS 14 (Sonoma) ou plus récent.
+
+### Avec le fichier .dmg
+
+On t'a envoyé un fichier `Cliche-2.0.0.dmg` (le numéro suit la version) :
+
+1. Double-clique le fichier.
+2. Dans la fenêtre qui s'ouvre, glisse **Cliché** sur le raccourci **Applications**.
+3. Ouvre Cliché depuis le dossier Applications.
+
+Si macOS refuse de l'ouvrir, c'est attendu pour une version non signée : la marche à suivre est dans « 3. Chez un collègue, avec une version non signée ».
+
+### En compilant
+
+Il faut les outils de développement Apple. Xcode complet n'est pas nécessaire.
 
 ```bash
 xcode-select --install          # une seule fois, si ce n'est pas déjà fait
-cd chemin/vers/Cliche
-chmod +x build.sh
+cd chemin/vers/cliche
 ./build.sh
 ```
 
-Le script compile l'app, l'installe dans **/Applications/Cliché.app** et la lance. Une icône viseur apparaît alors dans la barre des menus.
+Le script compile l'app, l'installe dans **/Applications/Cliché.app** et la lance. Ses options sont dans « 2. Compiler soi-même ».
 
-> `./build.sh --no-install` produit seulement `build/Cliché.app`, sans rien installer.
+### Premier lancement et autorisations
 
-### Autorisation « Enregistrement de l'écran »
+Au premier lancement, la fenêtre **Prise en main** s'ouvre. Elle rappelle les raccourcis et montre l'état des autorisations, avec un bouton **Autoriser…** pour chacune. Aux lancements suivants, rien ne s'ouvre : tout part de l'icône viseur de la barre des menus.
 
-Au premier lancement, macOS demande l'autorisation d'enregistrer l'écran. Active **Cliché** dans *Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran et de l'audio système*, puis **quitte et relance** Cliché.
+| Autorisation | Quand | À quoi elle sert |
+|---|---|---|
+| Enregistrement de l'écran | Toujours : elle est indispensable | Sans elle, les captures ne montrent que le fond d'écran. |
+| Accessibilité | Seulement pour la page web, en capture ou en vidéo | Repérer la page dans la fenêtre du navigateur. Cliché ne lit pas le contenu du site. |
+| Micro | Seulement si tu actives « Micro » pour une vidéo | Enregistrer ta voix. |
+| Caméra | Seulement si tu actives « Caméra » pour une vidéo | Te filmer en pastille. |
 
-Sans cette autorisation, les captures ne montrent que le fond d'écran.
+- **Enregistrement de l'écran** : active Cliché dans *Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran et de l'audio système*. macOS demande ensuite de relancer l'app : le bouton **Relancer Cliché** le fait pour toi.
+- **Accessibilité** : active Cliché dans *Réglages Système › Confidentialité et sécurité › Accessibilité*, puis relance la capture.
+- **Micro** et **Caméra** : macOS pose la question la première fois que tu les actives dans la barre d'enregistrement.
+- Cliché ne demande aucune autre autorisation pour le « Son du Mac ».
 
-### Autorisation « Accessibilité » (seulement pour « Capturer la page web »)
+Tu retrouves cette fenêtre par le menu de l'icône › **Prise en main et autorisations…**. La même liste est dans **Réglages › Autorisations**.
 
-La première fois que tu utilises ⌃⇧4, macOS demande l'autorisation **Accessibilité**. Active **Cliché** dans *Réglages Système › Confidentialité et sécurité › Accessibilité*, puis relance la capture. Les autres modes n'en ont pas besoin.
-
-Cliché s'en sert uniquement pour mesurer où se trouve la page dans la fenêtre du navigateur. Il ne lit pas le contenu du site.
+Pour que Cliché démarre avec le Mac : **Réglages › Général › Ouvrir Cliché à la connexion**.
 
 ---
 
-## Raccourcis
+## Captures d'écran
 
-### Captures, depuis n'importe quelle app
+L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où tu veux.
+
+### Raccourcis, depuis n'importe quelle app
 
 | Raccourci | Action |
 |---|---|
 | ⌃⇧1 | Capturer une zone (Espace pour basculer en mode fenêtre, Échap pour annuler) |
-| ⌃⇧2 | Capturer une fenêtre (cliquer sur la fenêtre) |
+| ⌃⇧2 | Capturer une fenêtre (clique sur la fenêtre) |
 | ⌃⇧3 | Capturer l'écran entier, celui où se trouve la souris |
 | ⌃⇧4 | Capturer la page web de la fenêtre de navigateur la plus en avant |
 | ⌃⇧5 | Enregistrer une vidéo de l'écran ; ⌃⇧5 de nouveau pour arrêter |
+| ⌃⇧6 | Mettre en pause ou reprendre l'enregistrement |
 
-**Capturer la page web** ne demande aucun clic : la fenêtre de navigateur la plus en avant est capturée seule, même si une autre fenêtre la recouvre en partie, puis rognée à la partie visible du site. La zone de la page est mesurée dans la fenêtre : elle reste juste avec ou sans barre de favoris, quel que soit le nombre d'onglets. Seule la partie visible à l'écran est prise, pas toute la page à faire défiler. Si des DevTools ancrés occupent plus de la moitié de la fenêtre, ils sont inclus dans la capture.
+Les captures et l'enregistrement sont aussi dans le menu de l'icône. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
 
-Le menu de l'icône permet aussi d'**ouvrir une image** existante ou de partir de **l'image du presse-papiers**. Tu peux également glisser une image sur l'icône de l'app.
+Ces raccourcis se changent dans **Réglages › Raccourcis** : clique sur un raccourci, puis tape la nouvelle combinaison. Elle doit contenir ⌘, ⌃ ou ⌥ ; Échap annule. **Rétablir les raccourcis d'origine** remet ⌃⇧1 à ⌃⇧6.
 
-### Dans l'éditeur
+Sur un clavier AZERTY, le « 1 » est la touche « & » de la rangée du haut, et ainsi de suite : ⌃⇧1 se tape Contrôle + Maj + cette touche.
+
+**Capturer la page web** ne demande aucun clic : la fenêtre de navigateur la plus en avant est capturée seule, même si une autre fenêtre la recouvre en partie, puis rognée à la partie visible du site. La zone de la page est mesurée dans la fenêtre : elle reste juste avec ou sans barre de favoris, quel que soit le nombre d'onglets. Seule la partie visible à l'écran est prise, pas toute la page à faire défiler. Si des DevTools ancrés occupent plus de la moitié de la fenêtre, ils sont inclus dans la capture. Navigateurs reconnus : Chrome, Chromium, Brave, Edge, Arc, Vivaldi, Opera, Safari et Firefox.
+
+### Autres points de départ
+
+Dans le menu de l'icône :
+
+- **Retardateur** : *Écran entier dans 3, 5 ou 10 secondes*. Pour capturer un menu ouvert ou un survol : prépare l'écran pendant le compte à rebours, puis recadre dans l'éditeur. Échap annule.
+- **Ouvrir une image ou une vidéo…** : pour embellir un fichier existant.
+- **Image du presse-papiers** : part de l'image que tu viens de copier, ou d'un fichier image copié dans le Finder.
+
+Tu peux aussi glisser une image ou une vidéo sur une fenêtre de l'éditeur, ou sur l'icône de l'app : elle s'ouvre dans un nouvel éditeur. Dans l'éditeur, ⌘O ouvre un fichier ; ⌘N ou ⌘V part de l'image du presse-papiers.
+
+### Après la capture
+
+Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une capture**, tu peux choisir **Copier aussitôt (capture express)** : la capture reçoit le dernier cadre utilisé et part dans le presse-papiers, sans ouvrir l'éditeur. Une petite fenêtre, en bas à droite de l'écran, le confirme pendant 5 secondes. Son bouton **Modifier** ouvre quand même la capture dans l'éditeur.
+
+### Historique
+
+Chaque capture est gardée avec ses annotations, son recadrage et son cadre. Tu peux la rouvrir plus tard pour corriger un texte ou changer le fond. Les images ouvertes depuis un fichier ou le presse-papiers sont gardées de la même façon.
+
+- Menu de l'icône › **Captures récentes** : les 8 dernières.
+- **Toutes les captures…** ouvre la fenêtre « Captures et enregistrements ».
+- **Réglages › Général › Historique** : ne rien garder, ou garder les 10, 30 ou 100 dernières captures (30 au départ).
+
+---
+
+## Éditeur d'images
+
+### Outils
 
 | Touche | Outil |
 |---|---|
-| V | Sélection : déplacer, redimensionner par les poignées |
+| V | Sélection : déplacer une annotation, la redimensionner par ses poignées, changer son style |
 | R / U / E | Rectangle / Rectangle arrondi / Ellipse |
 | A | Flèche |
-| T | Texte : clic pour écrire, Entrée pour valider, double-clic pour modifier |
+| T | Texte : clic pour écrire, Entrée pour valider, ⌥↩ pour aller à la ligne, double-clic pour modifier |
 | F | Focus : assombrit tout sauf la zone tracée |
-| B / X | Flou / Pixellisation, pour masquer des infos sensibles |
+| B / X | Flou / Pixellisation |
+| M | Cache opaque : ce qui est dessous est vraiment masqué, ce qu'un flou ne garantit pas |
 | N | Étape numérotée : 1, 2, 3… automatiquement |
 | P / H | Crayon / Surligneur |
+| K | Recadrer à la souris |
+
+Dans la barre du haut :
+
+- **Couleur** : huit pastilles, plus un sélecteur pour une autre couleur. Les couleurs perso que tu utilises rejoignent les pastilles (les quatre dernières ; clic droit pour en oublier une).
+- **S, M, L, XL** : épaisseur du trait, taille du texte ou de la pastille d'étape, force du flou ou de la pixellisation.
+- **Remplir** : fond translucide pour une forme, bulle colorée pour un texte.
+
+**Recadrer à la souris** (K) : tire les poignées, déplace la zone, ou trace-en une nouvelle. Maj garde les proportions. **Recadrer** valide, **Annuler** abandonne, **Tout garder** revient à l'image entière. Dans le panneau de droite, **Retirer les bordures** enlève les bandes noires ou les marges unies, et quatre champs règlent chaque bord au pixel près.
+
+### Raccourcis
 
 | Raccourci | Action |
 |---|---|
 | ⌘C | Copier l'image finale |
-| ⌘S | Enregistrer sous… (PNG ou JPEG) |
-| ⌘Z / ⇧⌘Z | Annuler / Rétablir |
+| ⌘S | Enregistrer sous… |
+| ⇧⌘C | Copier le texte de la capture |
+| ⌘Z / ⇧⌘Z | Annuler / Rétablir (annotations, cadre, recadrage) |
+| ⌘D | Dupliquer l'annotation |
+| ⌥ + glisser | Copier une annotation en la déplaçant (outil Sélection) |
+| ⌥⌘↑ / ⌥⌘↓ | Avancer / Reculer d'un plan ; avec ⇧ en plus : premier plan / arrière-plan |
 | ⌫ | Supprimer l'annotation sélectionnée |
-| Flèches | Déplacer la sélection de 1 pt (10 pt avec ⇧) |
-| ⇧ + glisser | Carré ou cercle parfait, flèche à 45° |
+| ← ↑ → ↓ | Déplacer la sélection de 1 point (10 avec ⇧) |
+| ⇧ + glisser | Carré, cercle, flèche à 45°, proportions gardées |
+| ⌘+ / ⌘− | Agrandir / réduire l'image (aussi : pincer, ⌘ + défilement) |
+| ⌘0 / ⌘1 | Image entière / taille réelle |
 | Échap | Désélectionner |
 
-Le bouton **Remplir** donne un fond translucide aux formes et transforme le texte en bulle colorée. Les tailles **S, M, L et XL** règlent l'épaisseur des traits et la taille du texte.
+Quand l'image est agrandie, une pastille en bas à droite indique le pourcentage. Un clic dessus revient à l'image entière.
+
+Les principaux raccourcis sont rappelés dans l'app : menu de l'icône › **Raccourcis clavier**.
+
+### Fond, cadre et styles
+
+Dans le panneau de droite :
+
+- **Fond** : aucun (transparent), douze dégradés, trois couleurs unies, une couleur au choix, ou tes propres images (bouton **Image…**). Tes images restent proposées pour les captures suivantes ; clic droit pour en retirer une.
+- **Cadre** : marge, coins arrondis, ombre.
+- **Format** : Automatique, 16:9, 4:3, 1:1, 3:2 ou 9:16.
+- **Style** : le menu **Préréglages** retient sous un nom le fond, la marge, les coins, l'ombre, le format et tes couleurs perso.
+
+Pour donner le même style à toute l'équipe :
+
+1. Règle le cadre, puis **Préréglages › Enregistrer le style actuel…**.
+2. **Préréglages › Exporter pour un collègue** : tu obtiens un fichier `.clichestyle`. L'image de fond est dedans s'il y en a une.
+3. Ton collègue ouvre le même menu, **Importer un préréglage…**, et choisit ce fichier.
 
 Les réglages de fond, de cadre, de couleur et d'outil sont mémorisés d'une capture à l'autre.
+
+### Exporter
+
+- **Copier** (⌘C) : l'image finale va dans le presse-papiers. Sa taille se choisit dans **Réglages › Export › Images copiées** : pleine définition (Retina), taille écran (1×), ou web (1600 px de large au plus).
+- **Enregistrer…** (⌘S) : PNG ou JPEG, avec le même choix de taille à chaque fois. La qualité des JPEG se règle dans **Réglages › Export**.
+- **Glisser** : glisse cette pastille vers une autre app (Slack, Mail, le Finder…) pour y déposer l'image finale.
+- **Partager** (le bouton à la flèche) : menu de partage de macOS (AirDrop, Mail, Messages…).
+- **Copier le texte de la capture** (⇧⌘C) : Cliché lit le texte de l'image et le met dans le presse-papiers. La lecture se fait sur le Mac, en français et en anglais.
 
 ---
 
 ## Enregistrer une vidéo de l'écran
 
-1. **⌃⇧5** (ou menu de l'icône › *Enregistrer une vidéo de l'écran…*) ouvre une petite barre : **Écran entier**, **Zone** (à tracer à la souris) ou **Page web** (la page du navigateur la plus en avant, sans onglets ni barre d'adresse).
-2. Après un compte à rebours de 3 secondes, l'enregistrement démarre. L'icône de la barre des menus devient un bouton rouge : clique dessus, ou refais **⌃⇧5**, pour arrêter.
-3. L'éditeur s'ouvre sur la vidéo montée. Ce que tu vois est ce qui sera exporté.
+### Lancer un enregistrement
 
-Pendant l'enregistrement, Cliché n'enregistre pas le curseur dans l'image : il note sa position et tes clics à part, puis le redessine au montage. C'est ce qui permet de changer sa taille et de lisser son mouvement après coup.
+1. **⌃⇧5** (ou menu de l'icône › *Enregistrer une vidéo de l'écran…*) affiche une barre en bas de l'écran.
+2. D'abord, sur la deuxième ligne de la barre, active ce que tu veux enregistrer en plus : **Micro**, **Son du Mac**, **Caméra**. S'il y a plusieurs micros ou caméras, la petite flèche permet de choisir l'appareil. Le choix est retenu pour la fois suivante.
+3. Clique ensuite ce que tu veux filmer : **Écran entier**, **Fenêtre**, **Zone** ou **Page web**. Pour Fenêtre et Zone, tu choisis alors la fenêtre ou la zone.
+4. Après le compte à rebours, l'enregistrement démarre. Échap annule avant le départ.
+5. Pour arrêter : **⌃⇧5** de nouveau, le bouton **Arrêter**, ou un clic sur le temps écoulé dans la barre des menus. L'éditeur s'ouvre sur la vidéo.
 
-### Dans l'éditeur
+Le compte à rebours (aucun, 3, 5 ou 10 secondes) et la cadence (30 ou 60 images par seconde) se règlent dans **Réglages › Enregistrement**.
+
+### Les quatre modes
+
+- **Écran entier** : l'écran où se trouve la souris.
+- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau. Il faut au moins 64 × 64 points.
+- **Fenêtre** : clique sur la fenêtre. Elle seule est enregistrée, même si tu la déplaces.
+- **Page web** : la page du navigateur le plus en avant, sans onglets ni barre d'adresse. Ce mode demande l'autorisation Accessibilité.
+
+**À savoir pour Fenêtre et Page web** : seule la fenêtre choisie est filmée. Les menus qu'elle ouvre et ses fenêtres secondaires (dialogues, palettes…) ne sont pas dans l'image. Pour un tutoriel qui ouvre des menus, prends **Zone** ou **Écran entier**.
+
+### Pendant l'enregistrement
+
+- Un **pupitre** flotte en bas de l'écran : temps écoulé, niveau du micro, pause / reprise, **Arrêter**, recommencer, supprimer. Il se déplace par sa poignée.
+- La **barre des menus** affiche le temps écoulé à côté d'un bouton rouge : un clic arrête l'enregistrement.
+- Si la caméra est activée, une **pastille ronde** te montre ton image. Elle se déplace à la souris.
+- Un **cadre rouge** entoure ce qui est filmé, sauf en écran entier. Il devient orange pendant une pause.
+
+Le pupitre, la pastille et le cadre n'apparaissent pas dans la vidéo. L'image de la caméra est posée au montage, dans le coin que tu choisis.
+
+**Pause** : bouton du pupitre, ou **⌃⇧6**. Pendant une pause, rien n'est enregistré : ni l'image, ni le son, ni la souris. La vidéo ne garde aucune trace de la pause.
+
+**Recommencer** supprime la prise en cours et relance le compte à rebours, avec la même zone et les mêmes réglages. **Supprimer** abandonne l'enregistrement. Les deux demandent confirmation.
+
+### Le curseur n'est pas filmé
+
+Cliché n'enregistre pas le curseur dans l'image : il note à part sa position, ses clics et sa forme, puis le redessine au montage. C'est ce qui permet de changer sa taille, de lisser son mouvement et d'ajouter un effet au clic après coup. C'est aussi ce qui rend possibles les zooms automatiques sur les clics.
+
+### Filets de sécurité
+
+- La vidéo est écrite par fragments. Si l'app plante ou si le courant est coupé, l'enregistrement est récupéré au lancement suivant, aux dernières secondes près, et Cliché propose de l'ouvrir.
+- Quitter Cliché pendant un enregistrement termine d'abord le fichier.
+- Le son et la caméra sont écrits dans leurs propres fichiers : un micro débranché en route ne fait pas perdre la vidéo de l'écran.
+- Si le micro ou la caméra demandés ne répondent pas au départ, Cliché te prévient au lieu de démarrer sans eux.
+- **Réglages › Enregistrement › Nettoyage automatique** : jamais (au départ), ou après 7, 30 ou 90 jours. Au lancement, les enregistrements plus vieux partent à la corbeille. Les vidéos que tu as exportées ne sont pas concernées.
+
+### Où sont les enregistrements
+
+Chaque enregistrement a son dossier dans `~/Movies/Cliché`, nommé d'après la date (`Enregistrement 2026-11-19 à 14.03.27`). Le dossier se change dans **Réglages › Enregistrement › Dossier**. Cliché ne déplace pas les anciens enregistrements : il ne liste que ceux du dossier choisi.
+
+| Fichier | Contenu |
+|---|---|
+| `video.mov` | La vidéo brute de l'écran, sans le curseur |
+| `cursor.json` | Le suivi de la souris : positions, clics, formes du curseur |
+| `info.json` | Les informations de l'enregistrement : taille, durée, cadence, date |
+| `micro.mov` | La bande son du micro, s'il était activé |
+| `son-du-mac.mov` | La bande son du Mac, si elle était activée |
+| `camera.mov` | La vidéo de la caméra, si elle était activée |
+| `edit.json` | Le montage : passages, vitesses, zooms, curseur, volumes, pastille de la caméra |
+| `cadre.json` | Les annotations, le recadrage et le cadre |
+| `vignette.jpg` | La vignette affichée dans la fenêtre des enregistrements |
+| `en-cours.json`, `souris-en-cours.jsonl` | Fichiers de travail, présents seulement pendant l'enregistrement. Ils servent à le récupérer s'il est interrompu |
+
+Pour rouvrir un enregistrement : menu de l'icône › **Enregistrements récents**, ou **Tous les enregistrements…**. Cette fenêtre montre aussi la place prise sur le disque et permet de renommer un enregistrement, de l'afficher dans le Finder ou de le mettre à la corbeille. Ces dossiers sont lourds : supprime ceux dont tu n'as plus besoin.
+
+---
+
+## Éditeur vidéo
+
+Le même éditeur sert pour un enregistrement fait par Cliché et pour une vidéo que tu ouvres (MP4, MOV…). En haut à gauche, deux modes : **Aperçu** et **Annoter**.
+
+### Mode « Aperçu » : monter
+
+L'aperçu lit la vidéo montée. Ce que tu vois est ce qui sera exporté.
 
 | Touche | Action |
 |---|---|
 | Espace | Lecture / pause |
-| C | Couper à la tête de lecture (le passage et le zoom en cours) |
+| C | Couper le passage et le zoom à la tête de lecture |
 | ← / → | Reculer / avancer d'une image (d'une seconde avec ⇧) |
 | ⌫ | Supprimer le zoom ou le passage sélectionné |
 | ⌘Z / ⇧⌘Z | Annuler / Rétablir |
+| Pincer, ou ⌘ + défilement | Agrandir la ligne de temps |
 
-- **Zooms** : un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom) et la vue suit la souris. Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer ; le bouton **Zoom** en ajoute un à la tête de lecture. Dans le panneau de droite : force, durée d'entrée et de sortie, temps passé zoomé après un clic, suivi de la souris, flou de mouvement.
-- **Curseur** : taille, lissage du mouvement, effet au clic, masquage quand la souris ne bouge plus.
-- **Coupes** : **Couper** (ou la touche **C**) scinde la vidéo à la tête de lecture, ainsi que le zoom qui s'y trouve. Sélectionne ensuite un passage pour le supprimer ou changer sa vitesse (de ×0,5 à ×4), ou une moitié de zoom pour la supprimer ou régler sa force. Glisse le bord d'un passage pour le rogner.
-- **Fond, cadre, recadrage** : comme pour une image (marge, coins arrondis, ombre, format).
-- **Export** : **Copier** met la vidéo dans le presse-papiers ; **Enregistrer…** propose MP4 (H.264 ou HEVC) ou GIF animé.
+- **Ligne de temps** : les vignettes de la vidéo, les passages, les zooms, et une barre par annotation. Les petits points marquent les clics. La réglette, un pincement ou ⌘ + défilement l'agrandissent pour travailler finement ; elle défile ensuite d'un côté à l'autre.
+- **Coupes** : **Couper** (ou **C**) scinde la vidéo à la tête de lecture, ainsi que le zoom qui s'y trouve. Sélectionne un passage pour le supprimer ou changer sa **Vitesse** (de ×0,5 à ×4). Glisse le bord d'un passage pour le rogner.
+- **Zooms** : pour un enregistrement de Cliché, un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom). Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer. **Zoom** en ajoute un à la tête de lecture. **Zooms auto** recrée les zooms automatiques sans toucher aux tiens.
+- **Réglages des zooms** (onglet **Zooms**) : force, durée d'entrée et de sortie, maintien après un clic, suivi de la souris, flou de mouvement. Pour le zoom sélectionné : sa force, sa **Cible** (glisse le cadre sur la mini-carte : le zoom reste alors sur cet endroit) et **Suivre la souris**.
+- **Curseur** : l'afficher ou non, taille, lissage, effet au clic, masquage quand la souris ne bouge plus.
+- **Cadre** : fond, marge, coins, ombre, recadrage, format et préréglages, comme pour une image.
+- **Son** : un volume par bande son (micro, son du Mac, ou le son de la vidéo importée), de 0 à 150 %. À 0 %, la bande son n'est pas dans la vidéo exportée.
+- **Caméra** : afficher la pastille ou non, son coin, sa forme (ronde ou carrée arrondie), sa taille, l'effet miroir.
+
+Les onglets **Curseur**, **Son** et **Caméra** n'apparaissent que s'il y a de quoi les remplir. Avec du son et une caméra, les deux partagent l'onglet **Médias**.
+
+### Mode « Annoter » : dessiner sur la vidéo
+
+- Les outils sont ceux des images. Tu dessines sur l'image où se trouve la tête de lecture, montrée sans zoom ni curseur.
+- Une annotation reste visible pendant toute la vidéo, sauf si tu la limites à un passage. Sélectionne-la, puis ouvre le menu à l'horloge : **Apparaît ici**, **Disparaît ici**, **Pendant toute la vidéo**. Tu peux aussi tirer les bords de sa barre dans la ligne de temps ; glisser la barre déplace le passage.
+- Dans la vidéo, les annotations et les flous suivent l'image pendant les zooms : un flou reste sur ce qu'il cache.
+- Dans ce mode, les touches sont celles des outils (V, R, A…). Espace, C et les flèches du montage ne valent qu'en mode Aperçu.
+
+### Exporter
+
+- **Copier** (⌘C) : exporte en MP4 (H.264) et met le fichier dans le presse-papiers, à coller dans Slack, Mail ou le Finder. La définition se choisit dans **Réglages › Export › Vidéos copiées** (1080p au départ).
+- **Enregistrer…** (⌘S) : MP4 (H.264), compatible partout ; MP4 (HEVC), plus léger ; ou GIF animé. Pour un MP4, le menu **Taille** propose : maximale (jusqu'à 4K), 1080p ou 720p.
+- **Partager** : exporte la vidéo, puis ouvre le menu de partage de macOS.
+- Pendant un export, **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
 
 Bon à savoir :
-- les vidéos sont enregistrées et exportées à 30 images par seconde, sans le son ;
-- les outils de dessin (flèches, texte, flou…) ne sont pas disponibles sur un enregistrement ;
-- en mode **Page web** ou **Zone**, le cadrage est fixé au départ : ne déplace pas la fenêtre pendant l'enregistrement ;
-- un GIF est réduit à 1000 px de large et 15 images par seconde ; réserve-le aux séquences courtes, sinon le fichier devient énorme ;
-- chaque enregistrement est gardé dans `~/Movies/Cliché` (vidéo brute, suivi de la souris, montage). Tu peux le rouvrir par le menu de l'icône › *Enregistrements récents*. Ces dossiers sont lourds : supprime ceux dont tu n'as plus besoin.
+- un GIF est réduit à 1000 px au plus et à 15 images par seconde, sans le son. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé ;
+- le fond transparent devient noir, car une vidéo MP4 n'a pas de transparence ;
+- la vidéo exportée est limitée à 4K (3840 × 2160).
 
----
+### Ce qui est gardé
 
-## Vidéo importée
+- **Enregistrement de Cliché** : le montage, les annotations, le recadrage et le cadre sont sauvegardés au fil de l'eau dans son dossier. Tu les retrouves à la réouverture.
+- **Vidéo importée** : rien n'est gardé à la fermeture. Exporte avant de fermer la fenêtre.
 
-1. Menu de l'icône › **Ouvrir une image ou une vidéo…**, ou glisse la vidéo sur l'icône de l'app.
-2. Règle le fond, le cadre et le recadrage comme pour une image. **Retirer les bordures** analyse 6 images réparties dans la vidéo et ne retire que ce qui est une bordure sur toutes, pour qu'une scène sombre ne soit pas rognée par erreur.
-3. Avec la barre en bas, déplace-toi dans la vidéo :
-   - ⇥| fixe le **début** à l'instant affiché, |⇤ fixe la **fin** ;
-   - le haut-parleur garde ou coupe le **son**.
-4. **Aperçu** lit la vidéo finale, avec cadre et annotations.
-5. Pendant un export, le bouton **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
-6. **Copier** exporte la vidéo et la met dans le presse-papiers comme fichier, à coller dans Slack, Mail ou le Finder. **Enregistrer…** propose deux formats : MP4 H.264, compatible partout, ou MP4 HEVC, plus léger.
+### Vidéo importée
+
+- Pour l'ouvrir : menu de l'icône › **Ouvrir une image ou une vidéo…**, ou glisse la vidéo sur l'icône de l'app.
+- Elle se monte comme un enregistrement : coupes, vitesses, zooms posés à la main, annotations, cadre.
+- Il lui manque le suivi de la souris : pas d'onglet Curseur, pas de zooms automatiques.
+
+**Retirer les bordures** analyse 6 images réparties dans la vidéo et ne retire que ce qui est une bordure sur toutes, pour qu'une scène sombre ne soit pas rognée par erreur.
 
 ### Fichiers MKV, WebM, AVI…
 
@@ -143,22 +323,228 @@ Pour un MKV enregistré avec OBS, la conversion change seulement le conteneur et
 
 Autre solution côté OBS : *Réglages › Sortie › Format d'enregistrement* en **MP4 fragmenté** ou **MOV fragmenté**. Cliché ouvre alors les enregistrements directement.
 
-Bon à savoir :
-- les annotations restent affichées pendant toute la vidéo ;
-- le fond transparent devient noir, car une vidéo MP4 n'a pas de transparence ;
-- la vidéo exportée est limitée à 4K (3840 × 2160).
+---
+
+## Réglages et autres fenêtres
+
+**Réglages…** est dans le menu de l'icône (⌘, quand une fenêtre de Cliché est au premier plan).
+
+| Onglet | Ce qu'on y règle |
+|---|---|
+| Général | Ouvrir Cliché à la connexion ; quoi faire après une capture ; fermer l'éditeur après une copie ; taille de l'historique ; mises à jour et version installée |
+| Raccourcis | Les six raccourcis globaux |
+| Export | Taille des images et des vidéos copiées ; qualité des JPEG |
+| Enregistrement | Compte à rebours ; cadence ; dossier des enregistrements ; nettoyage automatique |
+| Autorisations | L'état des quatre autorisations, avec un bouton pour chacune |
+
+Les autres fenêtres sont aussi dans le menu de l'icône :
+
+- **Prise en main et autorisations…** : l'écran du premier lancement.
+- **Raccourcis clavier** : les raccourcis de l'app, au même endroit.
+- **Toutes les captures…** et **Tous les enregistrements…** (dans les sous-menus *Captures récentes* et *Enregistrements récents*) : la fenêtre « Captures et enregistrements », avec un onglet pour chacun.
+- **Créer un rapport de diagnostic…** : Cliché se teste pendant une quarantaine de secondes et range un fichier texte sur le Bureau. C'est ce fichier qu'il faut envoyer si quelque chose ne marche pas. Il contient des mesures, aucune image.
+- **Rechercher une mise à jour…** : seulement si ta copie de Cliché a une adresse de mise à jour.
+
+Tant qu'une fenêtre de Cliché est ouverte, l'app a aussi son icône dans le Dock et ses menus en haut de l'écran : Fichier, Édition, Outils, Présentation, Fenêtre, Aide.
+
+Où Cliché range ses fichiers :
+
+- les enregistrements : `~/Movies/Cliché`, ou le dossier choisi dans les Réglages ;
+- l'historique des captures, tes images de fond et tes préréglages de style : `~/Library/Application Support/Cliché`.
 
 ---
 
-## Personnaliser
+## Partager l'app avec l'équipe
 
-- **Raccourcis globaux** : dans `Sources/Cliche/AppDelegate.swift`, fonction `registerHotKeys()`. Par exemple, `kVK_ANSI_2` avec `cmdKey | shiftKey` donne ⌘⇧2. Relance ensuite `./build.sh`.
-- **Dégradés** : liste `GradientPreset.all` dans `Sources/Cliche/Model.swift`.
-- **Couleurs d'annotation** : `RGBA.annotationPalette` dans le même fichier.
+Cette partie est pour la personne qui distribue Cliché. Deux situations :
+
+- **sans compte développeur Apple** : ça marche, mais macOS bloque l'app au premier lancement chez chaque collègue (points 1 à 3) ;
+- **avec le compte d'un ami développeur** : l'app s'ouvre normalement partout (point 4).
+
+### 1. Récupérer l'app sans la compiler
+
+GitHub fabrique l'image disque (.dmg) à ta place, avec le workflow « Version à distribuer ».
+
+1. Ouvre la page du dépôt sur GitHub, onglet **Actions**.
+2. Dans la liste de gauche, clique **Version à distribuer**.
+3. Clique l'exécution la plus récente qui porte une coche verte.
+4. En bas de la page, sous **Artifacts**, clique **Cliche-dmg**.
+
+Tu télécharges un zip. Il contient `Cliche-<version>.dmg`, à envoyer aux collègues, et `version.json`, qui sert aux mises à jour (point 5).
+
+Pour fabriquer une version fraîche : à l'étape 2, bouton **Run workflow**, choisis la branche, puis **Run workflow**. Attends que la nouvelle exécution porte sa coche verte.
+
+Bon à savoir :
+- il faut être connecté à GitHub avec un compte qui a accès au dépôt (il est privé) ;
+- GitHub garde ce fichier 30 jours ; passé ce délai, relance le workflow ;
+- le workflow se lance aussi tout seul quand on pousse une modification de `build.sh`, `release.sh`, `VERSION`, `Resources/` ou du workflow lui-même, et quand on pousse une étiquette `v…` (point 6) ;
+- le bouton **Run workflow** n'apparaît que si le workflow existe sur la branche par défaut du dépôt ;
+- chaque exécution consomme des minutes GitHub Actions.
+
+Tant que les secrets du point 4 ne sont pas en place, cette image disque contient une app signée localement (point 3).
+
+### 2. Compiler soi-même
+
+```bash
+./build.sh                  # compile, installe dans /Applications et lance l'app
+./build.sh --no-install     # compile seulement : build/Cliché.app
+./build.sh --universal      # app qui tourne sur les Mac Apple Silicon et Intel
+./release.sh                # image disque à distribuer : build/Cliche-<version>.dmg
+```
+
+- `build.sh` : les deux options se combinent. Si `/Applications` n'est pas accessible en écriture, l'app est installée dans `~/Applications`.
+- `release.sh` : lance `./build.sh --no-install --universal`, puis fabrique `build/Cliche-<version>.dmg` (l'app et un raccourci vers Applications) et `build/version.json`.
+
+Variables facultatives, à écrire devant la commande :
+
+| Variable | Lue par | Rôle |
+|---|---|---|
+| `SIGN_IDENTITY` | `build.sh`, `release.sh` | Identité de signature, par exemple `"Developer ID Application: Prénom Nom (ABCDE12345)"`. Sans elle, l'app est signée localement. |
+| `NOTARY_PROFILE` | `release.sh` | Nom du profil `notarytool` enregistré dans le trousseau. Avec lui, l'image disque est validée par Apple. |
+| `UPDATE_FEED_URL` | `build.sh`, donc aussi `release.sh` | Adresse https du fichier de mise à jour, inscrite dans l'app. Sans elle, l'app ne contacte jamais Internet. |
+| `DOWNLOAD_URL` | `release.sh` | Adresse du .dmg, écrite dans `version.json`. |
+
+### 3. Chez un collègue, avec une version non signée
+
+Sans compte développeur Apple, l'app est « signée localement ». Elle marche, mais macOS ne sait pas d'où elle vient et la bloque au premier lancement.
+
+Pour l'ouvrir quand même :
+
+- clic droit sur l'app dans le dossier Applications › **Ouvrir** ;
+- ou *Réglages Système › Confidentialité et sécurité*, puis **Ouvrir quand même**.
+
+Selon la version de macOS, c'est l'une ou l'autre. Le blocage peut revenir à chaque nouvelle version que tu installes.
+
+Ensuite, accorde les autorisations (voir « Premier lancement et autorisations »).
+
+**Après une mise à jour** : `build.sh` signe l'app de façon que macOS la reconnaisse comme la même app d'une version à l'autre, pour que les autorisations soient conservées. Si macOS les redemande quand même, ou si les captures ne montrent plus que le fond d'écran : retire Cliché de la liste dans *Réglages Système › Confidentialité et sécurité*, relance l'app et accorde de nouveau l'autorisation (voir « Dépannage »).
+
+### 4. Faire les choses bien, avec un compte Apple Developer
+
+Avec un compte développeur Apple, l'app est signée « Developer ID » puis validée par Apple (la notarisation). Elle s'ouvre alors normalement sur tous les Mac, sans manipulation.
+
+Ce qu'il faut de la part de ton ami :
+
+- un certificat **Developer ID Application**, créé depuis son compte développeur ;
+- son identifiant Apple et l'identifiant de son équipe (de la forme `ABCDE12345`) ;
+- un « mot de passe pour app », créé sur account.apple.com.
+
+**Ces informations permettent de signer des apps en son nom.** Elles vont dans le trousseau d'un Mac ou dans les réglages de GitHub. Jamais dans le dépôt, ni dans un chat, ni dans un e-mail.
+
+Deux façons de faire.
+
+**A. Ton ami fabrique la version sur son Mac.** Rien de secret ne quitte son Mac.
+
+1. Il récupère le dépôt (donne-lui accès : il est privé).
+2. Il vérifie que son certificat est dans son trousseau. La commande doit afficher une ligne « Developer ID Application: … » :
+
+   ```bash
+   security find-identity -v -p codesigning
+   ```
+
+3. Une fois pour toutes, il enregistre ses identifiants de validation dans son trousseau. La commande demande le mot de passe pour app :
+
+   ```bash
+   xcrun notarytool store-credentials "cliche" --apple-id "…" --team-id "ABCDE12345"
+   ```
+
+4. À chaque version :
+
+   ```bash
+   SIGN_IDENTITY="Developer ID Application: Prénom Nom (ABCDE12345)" NOTARY_PROFILE="cliche" ./release.sh
+   ```
+
+5. Il t'envoie `build/Cliche-<version>.dmg`.
+
+Le script signe l'app et l'image disque, soumet l'image disque à Apple, attend sa validation (quelques minutes) et la joint à l'image disque. Sans `NOTARY_PROFILE`, l'app est signée mais pas validée : macOS affichera un avertissement.
+
+**B. GitHub signe et valide tout seul.** Le workflow « Version à distribuer » lit des secrets dans les réglages du dépôt : *Settings › Secrets and variables › Actions*.
+
+Onglet **Secrets**, un secret par ligne :
+
+| Secret | Valeur |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | Le certificat « Developer ID Application » exporté en .p12, puis encodé en base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Le mot de passe choisi à l'export du .p12 |
+| `SIGN_IDENTITY` | `Developer ID Application: Prénom Nom (ABCDE12345)` |
+| `NOTARY_APPLE_ID` | L'identifiant Apple du compte développeur |
+| `NOTARY_TEAM_ID` | L'identifiant de l'équipe (`ABCDE12345`) |
+| `NOTARY_PASSWORD` | Le « mot de passe pour app » créé sur account.apple.com |
+
+Onglet **Variables**, facultatif : `UPDATE_FEED_URL`, l'adresse du fichier de mise à jour (point 5).
+
+Pour préparer le premier secret, ton ami exporte son certificat en .p12 depuis l'app Trousseaux d'accès de son Mac, puis copie sa version base64 dans le presse-papiers :
+
+```bash
+base64 -i certificat.p12 | pbcopy
+```
+
+Saisissez ces valeurs ensemble, devant le même écran, plutôt que de les faire voyager. Une fois enregistré, un secret GitHub ne s'affiche plus.
+
+Ce que fait le workflow selon ce qu'il trouve :
+
+- aucun secret : signature locale, comme au point 3 ;
+- les trois premiers : app signée Developer ID ;
+- les six : app signée, puis validée par Apple. Le journal de l'étape « Fabrication » contient alors la ligne « Version validée par Apple ».
+
+### 5. Mises à jour
+
+Une copie de Cliché peut prévenir qu'une version plus récente existe. Il faut pour cela lui donner, à la fabrication, l'adresse d'un petit fichier : c'est `UPDATE_FEED_URL` (variable devant `./build.sh` ou `./release.sh`, ou variable GitHub du point 4).
+
+À cette adresse, tu déposes un fichier JSON :
+
+```json
+{
+  "version": "2.1.0",
+  "url": "https://example.com/Cliche-2.1.0.dmg",
+  "notes": "Ce qui change dans cette version."
+}
+```
+
+Ce que fait l'app :
+
+- au lancement, une fois par jour au plus, elle lit ce fichier. Cette vérification se coupe dans **Réglages › Général › Vérifier au lancement** ; **Vérifier maintenant** et le menu **Rechercher une mise à jour…** la lancent à la main ;
+- si le numéro est plus récent que le sien, elle affiche « Cliché 2.1.0 est disponible », avec les notes et trois boutons : **Télécharger**, **Plus tard**, **Ignorer cette version** ;
+- **Télécharger** ouvre l'adresse `url` dans le navigateur. L'app ne télécharge et n'installe rien elle-même : tu remplaces l'ancienne app par la nouvelle.
+
+C'est le seul accès réseau de l'app. Elle lit ce fichier en https et n'envoie rien. Les deux adresses doivent commencer par `https://`, sinon elles sont ignorées. Une copie fabriquée sans `UPDATE_FEED_URL` ne contacte jamais Internet : elle se met à jour en réinstallant une version plus récente.
+
+Pour publier une mise à jour :
+
+1. Fabrique la nouvelle version : tu obtiens le .dmg et `version.json`.
+2. Dépose le .dmg là où tes collègues peuvent le télécharger.
+3. Dans `version.json`, remplis `url` (l'adresse du .dmg ou de sa page) et `notes`. `release.sh` remplit `url` tout seul si tu lui donnes `DOWNLOAD_URL` ; le workflow GitHub le laisse vide.
+4. Dépose `version.json` à l'adresse de `UPDATE_FEED_URL`.
+
+L'adresse de `UPDATE_FEED_URL` doit être lisible sans mot de passe : l'app n'envoie aucun identifiant. Un fichier rangé dans un dépôt GitHub privé ne convient donc pas.
+
+### 6. Numéro de version et étiquettes
+
+Le numéro de version est dans le fichier `VERSION`, sur une ligne (`2.0.0`). `build.sh` l'inscrit dans l'app, `release.sh` s'en sert pour nommer l'image disque et remplir `version.json`. Le numéro entre parenthèses affiché dans **Réglages › Général › Version installée** est le nombre de commits : il augmente tout seul.
+
+Pour publier la version 2.1.0 :
+
+1. Écris `2.1.0` dans `VERSION`, commite, pousse.
+2. Pose l'étiquette et pousse-la :
+
+   ```bash
+   git tag v2.1.0
+   git push origin v2.1.0
+   ```
+
+3. GitHub lance « Version à distribuer » et crée une *release* « Cliché 2.1.0 », avec l'image disque et `version.json` en pièces jointes.
+
+Bon à savoir :
+- c'est l'étiquette qui déclenche la *release* ; elle doit commencer par `v` ;
+- rien ne vérifie que l'étiquette correspond au fichier `VERSION` : mets d'abord le bon numéro dans `VERSION` ;
+- pousser une modification de `VERSION` sans étiquette fabrique une image disque (point 1), mais pas de *release*.
 
 ---
 
 ## Dépannage
+
+**macOS refuse d'ouvrir Cliché.**
+C'est le blocage des versions non signées : voir « 3. Chez un collègue, avec une version non signée ».
 
 **Les captures ne montrent que le fond d'écran, ou l'alerte d'autorisation revient sans cesse.**
 `build.sh` signe l'app de façon que macOS la reconnaisse d'une compilation à l'autre : l'autorisation est normalement conservée. Si elle reste bloquée, retire Cliché de la liste « Enregistrement de l'écran » avec le bouton −, ou lance :
@@ -170,7 +556,7 @@ tccutil reset ScreenCapture fr.cliche.app
 Relance ensuite Cliché et accepte de nouveau l'autorisation.
 
 **« Capturer la page web » affiche « Page introuvable » ou redemande l'accessibilité.**
-Vérifie que Cliché est coché dans *Confidentialité et sécurité › Accessibilité*. Pour repartir de zéro :
+Vérifie que Cliché est activé dans *Réglages Système › Confidentialité et sécurité › Accessibilité*. Pour repartir de zéro :
 
 ```bash
 tccutil reset Accessibility fr.cliche.app
@@ -182,66 +568,134 @@ Si la page reste introuvable, ce journal indique ce que Cliché a trouvé dans l
 /usr/bin/log show --last 5m --predicate 'subsystem == "fr.cliche.app"'
 ```
 
+**Un raccourci ne fait rien.**
+Une autre app utilise peut-être déjà ce raccourci. Quand macOS le signale, le menu de Cliché affiche « Raccourci indisponible » en première ligne. Choisis-en un autre dans **Réglages › Raccourcis**. Le menu, lui, fonctionne toujours.
+
+**Le micro ou la caméra ne s'active pas.**
+Si macOS a refusé l'accès, la barre d'enregistrement le dit et propose **Ouvrir les Réglages**. L'état des autorisations est aussi dans **Réglages › Autorisations**.
+
+**Une vidéo MKV, WebM ou AVI ne s'ouvre pas.**
+Il manque ffmpeg : voir « Fichiers MKV, WebM, AVI… ».
+
 **Une capture s'ouvre vide, ou tu veux vérifier que tout fonctionne.**
-Cliché peut se tester lui-même : il contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur, le mode page web et l'enregistrement vidéo (quelques secondes d'écran, montées puis exportées), puis écrit un rapport texte. Des fenêtres d'essai s'ouvrent une seconde chacune ; aucune image ni vidéo n'est conservée.
+Menu de l'icône › **Créer un rapport de diagnostic…**. Cliché contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur, le mode page web et l'enregistrement vidéo (pause et son compris), puis écrit un rapport texte sur le Bureau. Des fenêtres d'essai s'ouvrent un instant. Si tu as autorisé le micro et la caméra, ils s'allument quelques secondes. Aucune image ni vidéo n'est conservée. La même chose depuis le Terminal :
 
 ```bash
 open -n "/Applications/Cliché.app" --args --diagnostic ~/Desktop/cliche-diagnostic.txt
 ```
 
-**« swift: command not found »**
+**`build.sh` affiche « Swift est introuvable ».**
 Lance `xcode-select --install`.
-
-**Un raccourci ⌃⇧1/2/3/4/5 ne fait rien.**
-Une autre app utilise peut-être déjà ce raccourci. Quand macOS le signale, le menu de Cliché affiche « Raccourci indisponible » en première ligne. Change-le comme indiqué dans « Personnaliser ».
 
 ---
 
-## Tests
+## Pour les développeurs
+
+### Tests
 
 ```bash
 ./test.sh
 ```
 
-Les tests couvrent la logique et le dessin hors écran : détection des bordures, mise en page, recadrage et annulation, chargement des images, affichage de l'éditeur, repérage et rognage de la page web, fichiers temporaires, et le montage des enregistrements (coupes, vitesses, zooms automatiques, trajectoire de la vue et du curseur, rangement des fichiers).
+Les arguments sont passés à `swift test`, par exemple `./test.sh --filter comparaisonDesVersions`.
 
----
+Les tests se lancent aussi tout seuls sur GitHub Actions, à chaque push, sur n'importe quelle branche (workflow « Tests » : compilation, puis tests, sur une machine macOS). Un nouveau push sur la même branche annule l'exécution précédente. Le dépôt est privé : chaque exécution consomme des minutes GitHub Actions.
 
-## Organisation du code
+Ce sont les seules vérifications automatiques : la compilation et les tests unitaires. Ils ne remplacent pas un essai de l'app sur un Mac.
+
+Les tests couvrent la logique et le dessin hors écran : détection des bordures, mise en page, recadrage et annulation, annotations, historique des captures, tailles d'export, lecture du texte, réglages et raccourcis, préréglages de style, repérage et rognage de la page web, fichiers temporaires, écriture des enregistrements (pauses, bandes son, caméra), récupération d'un enregistrement interrompu, montage (coupes, vitesses, zooms automatiques, trajectoire de la vue et du curseur), ligne de temps, export vidéo (mise en page, couleurs, son, annotations limitées à un passage) et comparaison des numéros de version.
+
+### Organisation du code
 
 ```
 Sources/Cliche/
-├── ClicheApp.swift               Point d'entrée
-├── AppDelegate.swift             Icône de la barre des menus, raccourcis, capture, menus
-├── HotKeys.swift                 Raccourcis clavier globaux (Carbon)
-├── Capture.swift                 Appel à screencapture, chargement des images
-├── WebPageCapture.swift          Capture de la page web seule (accessibilité + rognage)
-├── Diagnostic.swift              Auto-diagnostic (option --diagnostic)
-├── EditorDocument.swift          État d'un éditeur : annotations, style, annuler, export
-├── Renderer.swift                Dessin de la composition, identique à l'écran et à l'export
-├── CanvasView.swift              Zone de dessin : souris, clavier, édition du texte
-├── EditorView.swift              Interface SwiftUI : outils, couleurs, panneau de fond
-├── EditorWindowController.swift  Fenêtre, copier, enregistrer sous
-├── VideoSource.swift             Lecture d'une vidéo (pistes, durée, images)
-├── VideoRenderer.swift           Rendu image par image, export MP4, aperçu
-├── VideoConverter.swift          Conversion MKV/WebM/AVI → MP4 avec ffmpeg
-├── BorderDetector.swift          Détection des bandes noires / bordures
-├── RecordingModel.swift          Enregistrements : données, réglages, état du montage
-├── ScreenRecorder.swift          Enregistrement de l'écran (ScreenCaptureKit)
-├── CursorTracker.swift           Suivi de la souris pendant l'enregistrement
-├── RecordingPicker.swift         Choix du mode et sélection d'une zone
-├── RecordingOverlays.swift       Compte à rebours, cadre autour de la zone
-├── ZoomEngine.swift              Zooms automatiques et trajectoire de la vue
-├── CursorMotion.swift            Trajectoire lissée du curseur, effets de clic
-├── RecordingRenderer.swift       Zoom, curseur et flou de mouvement image par image
-├── RecordingPlayer.swift         Lecture du montage dans l'éditeur
-├── RecordingTimelineView.swift   Ligne de temps : passages, zooms, tête de lecture
-├── RecordingInspector.swift      Réglages des zooms et du curseur
-├── RecordingStore.swift          Dossiers des enregistrements (~/Movies/Cliché)
-├── GIFExporter.swift             Export en GIF animé
-├── TemporaryFiles.swift          Nettoyage des fichiers de travail
-├── Model.swift                   Outils, annotations, dégradés, formats
-└── Geometry.swift                Utilitaires géométriques
+
+  L'app et ses fenêtres
+    ClicheApp.swift               Point d'entrée : app de barre des menus
+    AppDelegate.swift             Icône et menu de la barre des menus, menu principal, captures, ouverture des fichiers
+    AppWindows.swift              Fenêtres uniques : Réglages, prise en main, bibliothèque, raccourcis
+    HotKeys.swift                 Raccourcis clavier globaux (Carbon)
+    Settings.swift                Réglages de l'app, raccourcis modifiables, tailles d'export
+    SettingsWindow.swift          Fenêtre Réglages et ses cinq onglets
+    Permissions.swift             Autorisations de macOS, écran de prise en main, relance de l'app
+    HelpWindow.swift              Fenêtre « Raccourcis clavier »
+    LibraryWindow.swift           Fenêtre « Captures et enregistrements »
+    UpdateChecker.swift           Recherche de mise à jour (le seul accès au réseau)
+    Diagnostic.swift              Auto-diagnostic (option --diagnostic)
+
+  Captures
+    Capture.swift                 Appel à screencapture, chargement des images
+    WebPageCapture.swift          Page web seule : repérage par l'accessibilité, capture, rognage
+    CaptureHUD.swift              Petite fenêtre de la capture express
+    CaptureHistory.swift          Historique des captures, avec leurs annotations
+    TextRecognition.swift         Lecture du texte d'une capture (Vision)
+
+  Éditeur
+    Model.swift                   Outils, annotations, couleurs, fonds, formats
+    EditorDocument.swift          État d'un éditeur : image ou vidéo, annotations, cadre, recadrage, annulation
+    EditorWindowController.swift  Fenêtre, clavier du montage, copier, enregistrer, partager
+    EditorView.swift              Interface SwiftUI : barres du haut, outils, panneau de droite
+    CanvasView.swift              Zone de dessin : souris, clavier, texte, zoom dans l'image
+    CropView.swift                Recadrage à la souris
+    Renderer.swift                Dessin de la composition, identique à l'écran et à l'export
+    StylePresets.swift            Images de fond perso, préréglages de style (.clichestyle)
+    BorderDetector.swift          Détection des bandes noires et des bordures
+    Geometry.swift                Utilitaires géométriques
+
+  Enregistrement de l'écran
+    RecordingController.swift     Déroulé d'un enregistrement, du choix du mode à l'éditeur
+    RecordingPicker.swift         Barre de lancement, sélection d'une zone ou d'une fenêtre
+    RecordingOverlays.swift       Compte à rebours, cadre autour de la zone, repères d'écran, touche Échap
+    RecordingHUD.swift            Pupitre pendant l'enregistrement, pastille de la caméra
+    ScreenRecorder.swift          Capture de l'écran (ScreenCaptureKit), fichier écrit par fragments
+    MediaCapture.swift            Micro et caméra : appareils, autorisations, capture
+    SideTrackWriter.swift         Fichiers à part pour le son du Mac, le micro et la caméra
+    CursorTracker.swift           Suivi de la souris : positions, clics, formes du curseur
+    CursorJournal.swift           Journal de la souris, écrit au fil de l'eau
+    RecordingStore.swift          Dossiers des enregistrements, nettoyage
+    RecordingRecovery.swift       Récupération d'un enregistrement interrompu
+    RecordingModel.swift          Données d'un enregistrement, pauses, réglages et état du montage
+
+  Montage et export vidéo
+    RecordingTimelineView.swift   Ligne de temps : passages, zooms, annotations, tête de lecture
+    RecordingInspector.swift      Réglages des zooms, du curseur, du son et de la caméra
+    RecordingPlayer.swift         Lecture du montage dans l'éditeur
+    Filmstrip.swift               Vignettes de la ligne de temps
+    ZoomEngine.swift              Zooms automatiques et trajectoire de la vue
+    CursorMotion.swift            Trajectoire lissée du curseur, effets de clic
+    RecordingRenderer.swift       Zoom, curseur et flou de mouvement, image par image
+    VideoSource.swift             Lecture d'une vidéo : pistes, durée, images, bandes son
+    VideoRenderer.swift           Composition image par image, aperçu, export MP4
+    GIFExporter.swift             Export en GIF animé
+    VideoConverter.swift          Conversion MKV/WebM/AVI → MP4 avec ffmpeg
+    TemporaryFiles.swift          Nettoyage des fichiers de travail
 
 Tests/ClicheTests/                Tests (lancés par ./test.sh)
+Resources/                        Info.plist, droits micro et caméra pour la signature, icône
+build.sh, release.sh, VERSION     Fabrication de l'app et de l'image disque
+.github/workflows/                tests.yml (tests) et release.yml (version à distribuer)
 ```
+
+### Personnaliser
+
+- **Dégradés** : liste `GradientPreset.all` dans `Sources/Cliche/Model.swift`.
+- **Couleurs d'annotation** : `RGBA.annotationPalette` dans le même fichier.
+- **Raccourcis d'origine** : `ShortcutAction.defaultShortcut` dans `Sources/Cliche/Settings.swift`.
+- **Navigateurs reconnus** pour la page web : `WebPageCapture.browserBundleIDs` dans `Sources/Cliche/WebPageCapture.swift`.
+
+Relance ensuite `./build.sh`.
+
+---
+
+## Limites connues
+
+- L'interface est en français, et seulement en français.
+- Il faut macOS 14 (Sonoma) ou plus récent.
+- Une version non signée est bloquée par macOS au premier lancement (voir « 3. Chez un collègue, avec une version non signée »).
+- En mode **Fenêtre** ou **Page web**, la vidéo ne montre ni les menus ni les fenêtres secondaires de l'app filmée.
+- **Capturer la page web** ne prend que la partie visible de la page.
+- Un GIF est limité à 1000 px et 15 images par seconde, sans le son, et refusé au-delà de 90 secondes.
+- Les fichiers MKV, WebM, AVI… ont besoin de ffmpeg.
+- Une vidéo importée n'a ni curseur redessiné ni zooms automatiques, et son montage n'est pas gardé à la fermeture.
+- En vidéo, l'export est limité à 4K et le fond transparent devient noir.
+- Les seules vérifications automatiques sont la compilation et les tests unitaires sur GitHub Actions.

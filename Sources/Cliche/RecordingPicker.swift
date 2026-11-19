@@ -113,6 +113,7 @@ private final class PickerSession {
             MainActor.assumeIsolated { self?.finish(nil) }
         }
         options.onCameraChanged = { [weak self] in self?.updateCameraPreview() }
+        options.onLayoutChanged = { [weak self] in self?.resizeBar() }
         showBar()
         updateCameraPreview()
     }
@@ -153,6 +154,24 @@ private final class PickerSession {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.15
             panel.animator().alphaValue = 1
+        }
+    }
+
+    /// Le contenu de la barre a changé de taille (message « macOS refuse l'accès ») : la fenêtre suit,
+    /// en gardant son bord bas et son centre.
+    private func resizeBar() {
+        guard let bar, let hosting = bar.contentView?.subviews.first else { return }
+        // Après la mise à jour de l'affichage.
+        DispatchQueue.main.async {
+            let size = hosting.fittingSize
+            guard size.width > 1, size.height > 1 else { return }
+            let frame = bar.frame
+            let resized = NSRect(x: (frame.midX - size.width / 2).rounded(), y: frame.minY,
+                                 width: size.width.rounded(.up), height: size.height.rounded(.up))
+            if resized != frame {
+                bar.setFrame(resized, display: true)
+                bar.invalidateShadow()
+            }
         }
     }
 
@@ -257,8 +276,12 @@ final class PickerOptionsModel: ObservableObject {
     @Published private(set) var microphones: [MediaDeviceChoice] = []
     @Published private(set) var cameras: [MediaDeviceChoice] = []
     /// Autorisation refusée par macOS : la barre explique comment l'accorder.
-    @Published var denied: Permission?
+    @Published var denied: Permission? {
+        didSet { if denied != oldValue { onLayoutChanged?() } }
+    }
     var onCameraChanged: (() -> Void)?
+    /// La barre a une ligne de plus ou de moins.
+    var onLayoutChanged: (() -> Void)?
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -361,14 +384,17 @@ private struct PickerBarView: View {
             HStack(spacing: 6) {
                 OptionChip(title: "Micro", symbol: settings.recordMicrophone ? "mic.fill" : "mic.slash",
                            isOn: settings.recordMicrophone, hint: "Enregistrer ta voix",
+                           onHint: "Ta voix est enregistrée. Clique pour couper le micro.",
                            devices: options.microphones, selected: settings.microphoneID,
                            onToggle: { options.toggleMicrophone() }, onChoose: { options.chooseMicrophone($0) })
                 OptionChip(title: "Son du Mac", symbol: settings.recordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash",
                            isOn: settings.recordSystemAudio, hint: "Enregistrer ce qu'on entend dans les haut-parleurs",
+                           onHint: "Le son du Mac est enregistré. Clique pour le couper.",
                            devices: [], selected: nil,
                            onToggle: { options.toggleSystemAudio() }, onChoose: { _ in })
                 OptionChip(title: "Caméra", symbol: settings.recordCamera ? "video.fill" : "video.slash",
                            isOn: settings.recordCamera, hint: "Te filmer : la pastille se place ensuite au montage",
+                           onHint: "La caméra est allumée. Clique pour la couper.",
                            devices: options.cameras, selected: settings.cameraID,
                            onToggle: { options.toggleCamera() }, onChoose: { options.chooseCamera($0) })
             }
@@ -376,7 +402,7 @@ private struct PickerBarView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text("macOS refuse l'accès : \(denied.title.lowercased()).")
+                    Text(denied == .camera ? "macOS refuse l'accès à la caméra." : "macOS refuse l'accès au micro.")
                         .font(.system(size: 12))
                     Button("Ouvrir les Réglages") {
                         if let url = denied.settingsURL { NSWorkspace.shared.open(url) }
@@ -397,8 +423,9 @@ private struct OptionChip: View {
     let title: String
     let symbol: String
     let isOn: Bool
-    /// Bulle d'aide quand la bascule est éteinte.
+    /// Bulle d'aide quand la bascule est éteinte, et quand elle est allumée.
     let hint: String
+    let onHint: String
     let devices: [MediaDeviceChoice]
     let selected: String?
     let onToggle: () -> Void
@@ -420,10 +447,10 @@ private struct OptionChip: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(isOn ? "\(title) : enregistré. Clique pour couper." : hint)
+            .help(isOn ? onHint : hint)
             if devices.count > 1 {
                 Menu {
-                    deviceButton("Celui du système", id: nil)
+                    deviceButton("Par défaut du système", id: nil)
                     Divider()
                     ForEach(devices) { device in
                         deviceButton(device.name, id: device.id)
@@ -503,7 +530,9 @@ private final class AreaSelection {
         var underMouse: RecordingKeyPanel?
         for screen in NSScreen.screens {
             // Une fenêtre par écran, posée exactement sur son cadre (repère Cocoa).
-            let panel = RecordingKeyPanel.make(frame: screen.frame, level: .screenSaver)
+            // Juste sous les menus : au-dessus du Dock et de la barre des menus, mais le menu « Taille » et
+            // les bulles d'aide s'ouvrent par-dessus le voile.
+            let panel = RecordingKeyPanel.make(frame: screen.frame, level: RecordingChrome.veilLevel)
             // Dit explicitement : la fenêtre reçoit aussi les clics dans ses parties transparentes.
             panel.ignoresMouseEvents = false
             panel.onEscape = { [weak self] in self?.onCancel() }
@@ -621,7 +650,7 @@ private struct AreaBarView: View {
             .help("Donner à la zone une taille ou des proportions précises")
             Button("Annuler", action: onCancel)
                 .keyboardShortcut(.cancelAction)
-            Button("Enregistrer", action: onConfirm)
+            Button("Démarrer", action: onConfirm)
                 .keyboardShortcut(.defaultAction)
         }
         .controlSize(.small)
@@ -646,7 +675,7 @@ private final class AreaSelectionView: NSView {
             switch self {
             case .start: return "Glisse pour tracer la zone à enregistrer · Échap pour annuler"
             case .tooSmall: return "Zone trop petite : il faut au moins 64 × 64 points. Recommence."
-            case .adjust: return "Ajuste la zone avec les poignées, ou trace-en une autre · Entrée pour enregistrer"
+            case .adjust: return "Ajuste la zone avec les poignées, ou trace-en une autre · Entrée pour démarrer"
             }
         }
     }
@@ -789,6 +818,8 @@ private final class AreaSelectionView: NSView {
         window?.makeKey()
         window?.makeFirstResponder(self)
         let point = location(of: event)
+        // Un clic sur la barre d'actions, à côté de ses boutons, ne doit pas effacer la zone.
+        if let bar, !bar.isHidden, bar.frame.contains(point) { return }
         if let selection, isAdjustable {
             if let handle = CropMath.handle(at: point, on: selection, reach: Self.handleReach) {
                 drag = .handle(handle, start: selection, origin: point)
@@ -1057,7 +1088,7 @@ private final class WindowSelection {
         let mouse = NSEvent.mouseLocation
         var underMouse: RecordingKeyPanel?
         for screen in NSScreen.screens {
-            let panel = RecordingKeyPanel.make(frame: screen.frame, level: .screenSaver)
+            let panel = RecordingKeyPanel.make(frame: screen.frame, level: RecordingChrome.veilLevel)
             panel.ignoresMouseEvents = false
             panel.acceptsMouseMovedEvents = true
             panel.onEscape = { [weak self] in self?.onCancel() }

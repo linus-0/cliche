@@ -395,6 +395,14 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             RecordingStore.removeWorkFiles(in: folder)
             return RecordingResult(folder: folder, videoURL: writer.url, info: info, track: track)
         } catch {
+            // Tout ce qui est déjà sur le disque est gardé si c'est récupérable : une erreur à la toute fin
+            // (disque plein, encodeur) ne doit pas faire perdre une demi-heure d'enregistrement.
+            let stopped = lock.withLock { session.endHost } ?? CursorTracker.hostTime()
+            for side in session.sideWriters { _ = await side.finish(atHostTime: stopped) }
+            if case RecordingError.noFrames = error {} else if await RecordingRecovery.recover(folder),
+                                                               let contents = try? RecordingStore.load(folder: folder) {
+                return RecordingResult(folder: folder, videoURL: contents.videoURL, info: contents.info, track: contents.track)
+            }
             try? FileManager.default.removeItem(at: writer.url)
             session.sideWriters.forEach { $0.cancel() }
             RecordingStore.removeWorkFiles(in: folder)
@@ -492,9 +500,21 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                 }
                 // Dans le fichier, le temps passé en pause n'existe pas.
                 writer.append(buffer, at: shift > 0 ? time - CMTime(seconds: shift, preferredTimescale: 1_000_000_000) : time)
-            } else {
+            } else if session.pauses.isPaused {
                 // En pause : rien n'est écrit. L'image est gardée de côté pour la reprise.
                 writer.hold(buffer)
+            } else if !session.pauses.snapshot.isStopped {
+                // Image prise pendant une pause déjà finie, arrivée après la reprise : c'est l'état de
+                // l'écran à la reprise, on l'écrit à cet instant-là (et on ne la garde pas pour plus tard).
+                writer.hold(buffer)
+                writer.resume(at: session.fileTime(forHost: host))
+            }
+        } else {
+            // Écran immobile : ScreenCaptureKit n'envoie plus d'image. On réécrit la dernière de temps en
+            // temps, pour que le fichier avance (et reste récupérable) même pendant une longue explication.
+            let time = sampleBuffer.presentationTimeStamp
+            if time.isNumeric, let shift = session.pauses.shift(at: session.hostSeconds(fromStream: time)) {
+                writer.keepAlive(at: shift > 0 ? time - CMTime(seconds: shift, preferredTimescale: 1_000_000_000) : time)
             }
         }
         if let failure = writer.failure {
@@ -546,6 +566,15 @@ private final class CaptureSession: @unchecked Sendable {
     /// Taille de la zone réellement capturée, en points.
     let pointSize: CGSize
     let createdAt: Date
+
+    /// Tant que la session vit, le Mac ne met pas l'écran en veille (on peut parler longtemps sans toucher
+    /// à rien, et la capture s'arrêterait avec l'écran).
+    private let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled],
+                                                                 reason: "Enregistrement de l'écran")
+
+    deinit {
+        ProcessInfo.processInfo.endActivity(activity)
+    }
 
     /// Pauses de l'enregistrement : la même horloge pour l'écran, le son, la caméra et la souris.
     let pauses = RecordingClock()
@@ -749,7 +778,19 @@ final class RecordingFrameWriter: @unchecked Sendable {
         if let pending, time <= pending.time { return }
         pending = (buffer, time)
         latest = buffer
+        // Une image vraiment écrite est plus récente que celle gardée pendant une pause.
+        held = nil
         writePending()
+    }
+
+    /// Intervalle au-delà duquel une image immobile est réécrite, en secondes.
+    static let keepAliveInterval = 1.0
+
+    /// Écran immobile depuis plus d'une seconde : réécrit la dernière image à l'instant `time` du fichier.
+    func keepAlive(at time: CMTime) {
+        guard !isFinished, failure == nil, pending == nil, let latest, lastTime.isValid, time.isNumeric,
+              (time - lastTime).seconds >= Self.keepAliveInterval else { return }
+        append(latest, at: time)
     }
 
     /// Retente l'écriture d'une image restée en attente.
@@ -880,7 +921,8 @@ final class RecordingFrameWriter: @unchecked Sendable {
             writePending()
         }
         if let failure {
-            abandon(writer)
+            // Le fichier est gardé : écrit par fragments, il reste lisible jusqu'au dernier, et
+            // l'enregistrement peut être récupéré.
             completion(.failure(failure))
             return
         }

@@ -24,8 +24,9 @@ struct EditorView: View {
         return RecordingTimelineView.height(annotationLanes: RecordingTimelineView.annotationLanes(for: doc.annotations.count))
     }
 
-    /// Largeur du panneau de réglages, à droite.
+    /// Largeur du panneau de réglages, à droite, et de la barre d'outils, à gauche.
     static let inspectorWidth: CGFloat = 268
+    static let toolStripWidth: CGFloat = 54
 
     var body: some View {
         Group {
@@ -506,7 +507,7 @@ struct ToolStrip: View {
             .disabled(doc.annotations.isEmpty)
         }
         .padding(.vertical, 10)
-        .frame(width: 54)
+        .frame(width: EditorView.toolStripWidth)
     }
 }
 

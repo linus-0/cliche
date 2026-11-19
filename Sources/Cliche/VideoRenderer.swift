@@ -56,7 +56,9 @@ struct VideoRenderPlan {
     /// Position de la vidéo dans la composition, repère Core Image (origine en bas à gauche).
     let imageRectCI: CGRect
     let underlay: CIImage
-    /// Ce qui se pose par-dessus la vidéo, de bas en haut : l'assombrissement du focus, puis les annotations.
+    /// Assombrissement du focus : il fait partie de l'image (il ne déborde jamais du cadre arrondi).
+    let focus: [TimedLayer]
+    /// Les annotations posées par-dessus la vidéo, de bas en haut.
     let overlays: [TimedLayer]
     let roundMask: CIImage
     /// Zones floutées et pixellisées. Celles qui valent pour toute la vidéo sont regroupées par force.
@@ -140,14 +142,15 @@ struct VideoRenderPlan {
             detail = max(1, min(CGFloat(strongest), 2, room))
         }
 
-        // Par-dessus la vidéo, de bas en haut : l'assombrissement du focus, puis les annotations.
-        var overlays: [TimedLayer] = []
-        let focus = annotations.filter { $0.kind == .focus && $0.rect.width != 0 && $0.rect.height != 0 }
-        for epoch in Annotation.epochs(of: focus) {
+        // L'assombrissement du focus : un calque par passage où les zones en lumière ne changent pas.
+        var focusLayers: [TimedLayer] = []
+        let focusAreas = annotations.filter { $0.kind == .focus && $0.rect.width != 0 && $0.rect.height != 0 }
+        for epoch in Annotation.epochs(of: focusAreas) {
             if let image = layer({ Renderer.drawVideoFocus(epoch.visible, doc: doc, layout: layout, in: $0) }) {
-                overlays.append(TimedLayer(image: image, start: epoch.start, end: epoch.end))
+                focusLayers.append(TimedLayer(image: image, start: epoch.start, end: epoch.end))
             }
         }
+        var overlays: [TimedLayer] = []
         // Les annotations visibles pendant toute la vidéo sont dessinées ensemble ; celles qui ne valent que
         // pour un passage ont chacune leur calque, à leur place dans la pile.
         var run: [Annotation] = []
@@ -187,7 +190,9 @@ struct VideoRenderPlan {
                 if let mask { result.append(RegionLayer(mask: mask, strength: strength(level), start: nil, end: nil)) }
             }
             for annotation in matching where annotation.isTimed {
-                let mask = layer { Renderer.drawMask(doc, layout: layout, in: $0) { $0.id == annotation.id } }
+                // Seulement la partie de l'image que la zone occupe : hors du calque, rien n'est masqué.
+                let box = annotation.rect.standardized.offsetBy(dx: r.minX, dy: r.minY).insetBy(dx: -4 * s, dy: -4 * s)
+                let mask = layer(in: box) { Renderer.drawMask(doc, layout: layout, in: $0) { $0.id == annotation.id } }
                 if let mask {
                     result.append(RegionLayer(mask: mask, strength: strength(Metrics.level(annotation.size)),
                                               start: annotation.start, end: annotation.end))
@@ -243,6 +248,7 @@ struct VideoRenderPlan {
                                crop: crop,
                                imageRectCI: rectCI,
                                underlay: underlay,
+                               focus: focusLayers,
                                overlays: overlays,
                                roundMask: roundMask,
                                blurs: blurs,
@@ -329,12 +335,17 @@ struct VideoRenderPlan {
         for pixel in pixels where pixel.isVisible(at: sourceTime) {
             let pixelated = original.clampedToExtent().applyingFilter("CIPixellate", parameters: [
                 kCIInputScaleKey: pixel.strength * magnification,
-                kCIInputCenterKey: CIVector(x: imageRectCI.minX, y: imageRectCI.maxY)
+                // La grille des carreaux est accrochée à l'image : elle ne glisse pas pendant un zoom.
+                kCIInputCenterKey: CIVector(cgPoint: CGPoint(x: imageRectCI.minX, y: imageRectCI.maxY).applying(toZoom))
             ]).cropped(to: imageRectCI)
             frame = pixelated.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: frame,
                 kCIInputMaskImageKey: placed(pixel.mask)
             ]).cropped(to: imageRectCI)
+        }
+
+        for dimming in focus where dimming.isVisible(at: sourceTime) {
+            frame = placed(dimming.image).composited(over: frame).cropped(to: imageRectCI)
         }
 
         var result = frame.applyingFilter("CIBlendWithMask", parameters: [
@@ -459,19 +470,34 @@ final class RenderCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
 
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
+    /// Dernière image de la vidéo reçue : elle sert quand il n'y en a pas à l'instant demandé.
+    private let lastFrameLock = NSLock()
+    private var lastFrame: CVPixelBuffer?
+
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         guard let instruction = request.videoCompositionInstruction as? RenderInstruction,
-              let screen = request.sourceFrame(byTrackID: instruction.screenTrackID),
               let output = request.renderContext.newPixelBuffer() else {
             request.finish(with: VideoError.compositionFailed)
             return
         }
         let plan = instruction.plan
+        // Certaines vidéos importées n'ont pas d'image à tous les instants (piste vidéo qui commence après le
+        // son, ou finit avant) : plutôt que de faire échouer tout l'export, on garde la dernière image, ou du noir.
+        let screen: CVPixelBuffer? = lastFrameLock.withLock {
+            if let frame = request.sourceFrame(byTrackID: instruction.screenTrackID) { lastFrame = frame }
+            return lastFrame
+        }
         var camera: CIImage?
         if let id = instruction.cameraTrackID, let frame = request.sourceFrame(byTrackID: id) {
             camera = CIImage(cvPixelBuffer: frame)
         }
-        var image = plan.compose(CIImage(cvPixelBuffer: screen), camera: camera, at: request.compositionTime.seconds)
+        var image: CIImage
+        if let screen {
+            image = plan.compose(CIImage(cvPixelBuffer: screen), camera: camera, at: request.compositionTime.seconds)
+        } else {
+            let black = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: plan.orientedSize))
+            image = plan.compose(black, camera: camera, at: request.compositionTime.seconds, sourceIsOriented: true)
+        }
 
         // En principe l'image demandée a la taille du plan ; sinon (aperçu réduit) on met à l'échelle.
         let width = CGFloat(CVPixelBufferGetWidth(output))

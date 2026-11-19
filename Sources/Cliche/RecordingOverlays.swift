@@ -192,6 +192,9 @@ final class RecordingKeyPanel: NSPanel {
 
 @MainActor
 enum RecordingChrome {
+    /// Niveau des voiles de sélection (zone, fenêtre) : au-dessus de tout, sauf des menus et des bulles d'aide.
+    static let veilLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
+
     /// Fond translucide aux coins arrondis, qui floute ce qui se trouve derrière la fenêtre.
     static func backdrop(cornerRadius: CGFloat, dark: Bool = false) -> NSVisualEffectView {
         let view = NSVisualEffectView()

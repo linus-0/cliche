@@ -88,6 +88,12 @@ final class VideoSource {
             throw VideoError.noVideoTrack
         }
         let (naturalSize, transform, frameRate) = try await track.load(.naturalSize, .preferredTransform, .nominalFrameRate)
+        // La durée qui compte est celle des images : un son qui dépasse un peu la fin de la vidéo ne doit
+        // pas laisser des instants sans image.
+        var length = duration.seconds
+        if let range = try? await track.load(.timeRange), range.end.seconds.isFinite, range.end.seconds > 0.04 {
+            length = min(length, range.end.seconds)
+        }
         let audio = try await asset.loadTracks(withMediaType: .audio)
         var audioRanges: [CMTimeRange] = []
         for audioTrack in audio {
@@ -96,7 +102,7 @@ final class VideoSource {
         }
         let source = VideoSource(url: url, asset: asset, videoTrack: track, audioTracks: audio,
                                  audioTimeRanges: audioRanges,
-                                 duration: max(duration.seconds, 0.04), naturalSize: naturalSize,
+                                 duration: max(length, 0.04), naturalSize: naturalSize,
                                  transform: transform, frameRate: frameRate)
         guard let first = await source.frame(at: min(0.05, source.duration / 2)) else {
             throw VideoError.noFrame

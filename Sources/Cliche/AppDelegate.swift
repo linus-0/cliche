@@ -59,13 +59,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Avant de quitter : les captures ouvertes sont gardées dans l'historique telles qu'elles sont.
     func applicationWillTerminate(_ notification: Notification) {
-        for editor in editors { editor.saveToHistory(withThumbnail: true) }
+        for editor in editors {
+            editor.saveToHistory(withThumbnail: true)
+            // Quitter ne ferme pas les fenêtres une à une : le montage en cours est gardé ici.
+            editor.doc.saveRecordingEdit()
+        }
         CaptureHistory.shared.flush()
     }
 
     /// Quitter pendant un enregistrement : on termine d'abord le fichier, sinon la vidéo serait perdue.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard isRecording else { return .terminateNow }
+        guard MainActor.assumeIsolated({ recording.hasUnfinishedRecording }) else { return .terminateNow }
         Task { @MainActor in
             await self.recording.finishBeforeQuitting()
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -313,7 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// - Parameter countdown: retardateur, en secondes : le temps d'ouvrir un menu ou de survoler un bouton.
     func startCapture(_ mode: CaptureMode, countdown: Int = 0) {
-        guard !isCapturing else { return }
+        // Pendant le compte à rebours d'un enregistrement, une capture retardée l'annulerait (même décompte).
+        guard !isCapturing, !MainActor.assumeIsolated({ recording.isPreparing }) else { return }
         guard ensureScreenRecordingPermission() else { return }
         isCapturing = true
         let capture = {
@@ -453,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Enregistrement de l'écran et de l'audio système, puis quitte et relance Cliché.
         """
         alert.addButton(withTitle: "Ouvrir les Réglages")
-        alert.addButton(withTitle: "Capturer quand même")
+        alert.addButton(withTitle: "Continuer quand même")
         alert.addButton(withTitle: "Annuler")
         switch alert.runModal() {
         case .alertFirstButtonReturn:
@@ -496,8 +501,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.imagePosition = .imageLeading
             button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             button.title = " " + status.clock
-            button.toolTip = status.isPaused ? "En pause — clique pour arrêter l'enregistrement (⌃⇧5)"
-                                             : "Arrêter l'enregistrement (⌃⇧5)"
+            let shortcut = AppSettings.shared.shortcut(for: .record).map { " (\($0.display))" } ?? ""
+            button.toolTip = (status.isPaused ? "En pause — clique pour arrêter l'enregistrement" : "Arrêter l'enregistrement") + shortcut
             button.target = self
             button.action = #selector(stopRecording)
         } else {

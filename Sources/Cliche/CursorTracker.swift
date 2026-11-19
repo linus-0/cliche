@@ -66,18 +66,14 @@ final class CursorTracker {
         shapeIDs = [:]
         currentShape = nil
 
-        // Le moniteur global voit les clics dans les autres apps, le moniteur local ceux dans Cliché.
+        // Seulement les clics dans les autres apps (moniteur global). Ceux faits dans les fenêtres de Cliché
+        // — le pupitre, la pastille de la caméra — ne sont pas dans la vidéo : les noter ferait zoomer sur
+        // un bouton invisible à chaque pause et à l'arrêt.
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: buttons, handler: { [weak self] event in
             self?.recordClick(event)
         }) {
             monitors.append(global)
-        }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: buttons, handler: { [weak self] event in
-            self?.recordClick(event)
-            return event
-        }) {
-            monitors.append(local)
         }
 
         // Mode « common » : les relevés continuent pendant qu'on déroule un menu ou qu'on glisse un curseur.
@@ -305,6 +301,19 @@ final class CursorTracker {
         kept.samples = raw.samples.compactMap { sample in
             pauses.shift(at: sample.t).map { CursorSample(t: sample.t - $0, x: sample.x, y: sample.y) }
         }
+        // Souris immobile avant la pause, déplacée pendant : sans repère de chaque côté de la coupe, le
+        // curseur glisserait lentement d'un endroit à l'autre au lieu de sauter.
+        let whole = CursorTrack(samples: raw.samples.sorted { $0.t < $1.t })
+        for pause in pauses.pauses {
+            let cut = pauses.recordingTime(pause.start)
+            if let before = whole.rawPosition(at: pause.start) {
+                kept.samples.append(CursorSample(t: cut - 0.004, x: Double(before.x), y: Double(before.y)))
+            }
+            if let after = whole.rawPosition(at: pause.end) {
+                kept.samples.append(CursorSample(t: cut - 0.001, x: Double(after.x), y: Double(after.y)))
+            }
+        }
+        kept.samples.sort { $0.t < $1.t }
         kept.clicks = raw.clicks.compactMap { click in
             pauses.shift(at: click.t).map { CursorClick(t: click.t - $0, x: click.x, y: click.y, button: click.button) }
         }
@@ -339,10 +348,10 @@ final class CursorTracker {
             if end > 0, last.t >= end, let final = sample(at: end) { track.samples.append(final) }
         }
 
-        // Clics.
+        // Clics : ceux faits hors de la zone enregistrée ne sont pas dans l'image, inutile d'y zoomer.
         track.clicks = raw.clicks
             .map { CursorClick(t: $0.t - start, x: $0.x, y: $0.y, button: $0.button) }
-            .filter { $0.t >= 0 && $0.t <= end }
+            .filter { $0.t >= 0 && $0.t <= end && (0...1).contains($0.x) && (0...1).contains($0.y) }
             .sorted { $0.t < $1.t }
 
         // Formes : celle en vigueur à la première image passe à t = 0.

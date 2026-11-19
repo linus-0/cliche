@@ -176,11 +176,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             // La ligne de temps occupe le bas de la fenêtre, à gauche du panneau de réglages.
             let location = event.locationInWindow
             let side: CGFloat = 14
-            let width = window.frame.width - EditorView.inspectorWidth - side * 2
+            // En mode « Annoter », la barre d'outils occupe la gauche de la fenêtre.
+            let left: CGFloat = self.doc.videoMode == .annotate ? EditorView.toolStripWidth + 1 : 0
+            let width = window.frame.width - EditorView.inspectorWidth - left - side * 2
             guard width > 1, location.y >= 0, location.y <= EditorView.timelineHeight(for: self.doc),
-                  location.x >= 0, location.x <= window.frame.width - EditorView.inspectorWidth else { return event }
+                  location.x >= left, location.x <= window.frame.width - EditorView.inspectorWidth else { return event }
             // Instant sous la souris, en fraction de la largeur visible : c'est lui qui reste fixe quand on zoome.
-            let anchor = Double(min(max((location.x - side) / width, 0), 1))
+            let anchor = Double(min(max((location.x - left - side) / width, 0), 1))
 
             if event.type == .magnify {
                 state.setTimelineZoom(state.timelineZoom * (1 + Double(event.magnification)), anchor: anchor)

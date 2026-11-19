@@ -269,9 +269,11 @@ struct RecordingTimelineView: View {
         self.annotationLanes = doc == nil ? 0 : max(0, annotationLanes)
     }
 
-    /// Rangées qu'il faut pour montrer ce nombre d'annotations (au plus quatre : au-delà, elles se partagent les rangées).
+    /// Rangées de la piste des annotations. Toujours le même nombre, qu'il y ait des annotations ou non :
+    /// la zone de dessin ne doit pas changer de taille au moment où on en trace une. Au-delà de trois
+    /// annotations, elles se partagent les rangées.
     static func annotationLanes(for count: Int) -> Int {
-        min(max(count, 0), AnnotationTrack.maximumLanes)
+        AnnotationTrack.maximumLanes
     }
 
     /// Hauteur de la ligne de temps, avec sa piste d'annotations.
@@ -1119,7 +1121,7 @@ private struct AnnotationTrack: View {
 
     /// Hauteur d'une rangée.
     static let lane: CGFloat = 18
-    static let maximumLanes = 4
+    static let maximumLanes = 3
 
     private enum Edge {
         case start, body, end
@@ -1141,12 +1143,22 @@ private struct AnnotationTrack: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            if doc.annotations.isEmpty {
+                Text("Annotations : passe en mode « Annoter » pour dessiner sur la vidéo ; chacune aura ici sa barre")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+            }
             ForEach(Array(doc.annotations.enumerated()), id: \.element.id) { index, annotation in
                 let range = outputRange(annotation)
                 let width: CGFloat = max(10, scale.length(range.upperBound - range.lowerBound))
                 bar(annotation, width: width)
                     .frame(width: width, height: Self.lane - 4)
                     .offset(x: scale.x(range.lowerBound), y: CGFloat(index % max(lanes, 1)) * Self.lane + 2)
+                    // Les annotations limitées à un passage passent devant celles qui couvrent toute la vidéo.
+                    .zIndex(annotation.isTimed ? 1 : 0)
             }
         }
     }

@@ -505,23 +505,33 @@ private func redaction(_ rect: CGRect, start: Double? = nil, end: Double? = nil)
     doc.annotations = [annotation]
     doc.selectedID = annotation.id
 
-    // « Apparaît ici », puis « disparaît ici ».
+    // « Apparaît ici », puis « disparaît ici » : une image de marge de chaque côté (la vidéo est à 30 images
+    // par seconde), pour que l'image affichée soit toujours couverte.
+    let frame = 1.0 / 30
+    #expect(abs(doc.frameDuration - frame) < 0.0001)
     doc.seek(to: 0.8)
     doc.setSelectedStartHere()
-    #expect(doc.annotations[0].start == 0.8 && doc.annotations[0].end == nil)
+    #expect(abs((doc.annotations[0].start ?? -1) - (0.8 - frame)) < 0.0001 && doc.annotations[0].end == nil)
     doc.seek(to: 1.4)
     doc.setSelectedEndHere()
-    #expect(doc.annotations[0].start == 0.8 && doc.annotations[0].end == 1.4)
-    // Une fin placée avant le début repousse le début : le passage garde au moins un dixième de seconde.
+    #expect(abs((doc.annotations[0].start ?? -1) - (0.8 - frame)) < 0.0001)
+    #expect(abs((doc.annotations[0].end ?? -1) - (1.4 + frame)) < 0.0001)
+    #expect(doc.selectedID == annotation.id)
+    // Tête de lecture hors du passage : l'annotation ne se voit plus, elle n'est donc plus sélectionnée.
     doc.seek(to: 0.5)
-    doc.setSelectedEndHere()
-    #expect(abs((doc.annotations[0].end ?? -1) - 0.5) < 0.0001)
-    #expect(abs((doc.annotations[0].start ?? -1) - 0.4) < 0.0001)
+    #expect(doc.selectedID == nil)
+    // Une fin placée avant le début repousse le début : le passage garde au moins un dixième de seconde.
+    doc.setTiming(of: annotation.id, start: 0.45, end: 0.5)
+    #expect(abs((doc.annotations[0].end ?? -1) - 0.55) < 0.0001)
+    #expect(abs((doc.annotations[0].start ?? -1) - 0.45) < 0.0001)
+    doc.selectedID = annotation.id
     // Tout au début et tout à la fin : pas de limite.
     doc.setTiming(of: annotation.id, start: 0, end: video.duration)
     #expect(!doc.annotations[0].isTimed)
     doc.setTiming(of: annotation.id, start: 1, end: 1.02)
     #expect(doc.annotations[0].start == 1 && abs((doc.annotations[0].end ?? 0) - 1.1) < 0.0001)
+    doc.seek(to: 1.05)
+    doc.selectedID = annotation.id
     doc.clearSelectedTiming()
     #expect(!doc.annotations[0].isTimed)
     // Chaque réglage s'annule.

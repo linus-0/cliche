@@ -14,6 +14,9 @@ final class RecordingPlayerController {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var built = RenderComposition.Structure()
+    /// Ce qui a servi à la dernière composition : si rien n'a changé, on ne la refait pas.
+    private var builtState: DocumentSnapshot?
+    private var builtMuted = false
     private var rebuildScheduled = false
     private var seeking = false
     private var pendingSeek: Double?
@@ -64,6 +67,8 @@ final class RecordingPlayerController {
             state.isPlaying = false
             return
         }
+        // La lecture se regarde en mode « Aperçu ».
+        if doc.videoMode != .preview { doc.videoMode = .preview }
         if state.currentTime >= state.outputDuration - 0.05 {
             state.currentTime = 0
             seek(to: 0)
@@ -107,7 +112,13 @@ final class RecordingPlayerController {
         // Pendant le réglage du recadrage non plus : il ne s'applique qu'à la validation.
         // Pendant qu'on annote, la lecture n'est pas affichée : elle sera refaite au retour à l'aperçu.
         guard doc.exportProgress == nil, !doc.isCropping, doc.videoMode == .preview else { return }
+        // Le document signale beaucoup de changements qui ne touchent pas à l'image (message affiché, instant
+        // courant, sélection…) : on ne refait la composition, coûteuse, que si le montage ou le cadre a changé.
+        let renderState = doc.renderState
+        guard renderState != builtState || doc.muted != builtMuted || player.currentItem == nil else { return }
         guard let rendered = try? VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.previewMaxSize) else { return }
+        builtState = renderState
+        builtMuted = doc.muted
 
         if let item = player.currentItem, rendered.structure == built {
             // Seul le rendu change (ou le volume) : on garde la lecture où elle en est.

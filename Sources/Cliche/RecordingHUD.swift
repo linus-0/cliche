@@ -46,8 +46,7 @@ private struct RecordingHUDView: View {
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .frame(minWidth: 58, alignment: .leading)
             }
-            .help(model.isPaused ? "En pause depuis \(formatClock(model.elapsed)) d'enregistrement : rien n'est filmé ni entendu"
-                                 : "Durée enregistrée")
+            .help(model.isPaused ? "En pause à \(formatClock(model.elapsed)) : rien n'est enregistré" : "Durée enregistrée")
             if let level = model.microphoneLevel {
                 MicrophoneMeter(level: model.isPaused ? 0 : level)
                     .help("Niveau du micro : la barre doit bouger quand tu parles")
@@ -62,6 +61,7 @@ private struct RecordingHUDView: View {
             Button(action: onTogglePause) {
                 Image(systemName: model.isPaused ? "record.circle" : "pause.fill")
                     .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
             }
             .help((model.isPaused ? "Reprendre l'enregistrement" : "Mettre en pause : ce qui se passe ensuite n'est pas enregistré")
                   + (pauseShortcut.map { " (\($0))" } ?? ""))
@@ -81,11 +81,13 @@ private struct RecordingHUDView: View {
             Button(action: onRestart) {
                 Image(systemName: "arrow.counterclockwise")
                     .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .help("Recommencer : supprime cette prise et relance le compte à rebours")
             Button(action: onDiscard) {
                 Image(systemName: "trash")
                     .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .help("Supprimer cet enregistrement")
         }
@@ -124,9 +126,16 @@ final class RecordingHUD {
     let model = RecordingHUDModel()
     private let panel: RecordingKeyPanel
 
-    init(on screen: NSScreen, pauseShortcut: String? = nil, stopShortcut: String? = nil,
+    /// - Parameters:
+    ///   - showsMicrophone: le micro est enregistré (le pupitre montre son niveau).
+    ///   - showsSystemAudio: le son du Mac est enregistré.
+    init(on screen: NSScreen, showsMicrophone: Bool = false, showsSystemAudio: Bool = false,
+         pauseShortcut: String? = nil, stopShortcut: String? = nil,
          onTogglePause: @escaping () -> Void, onStop: @escaping () -> Void,
          onRestart: @escaping () -> Void, onDiscard: @escaping () -> Void) {
+        // Avant de mesurer le pupitre : sa largeur dépend de ce qu'il montre.
+        model.microphoneLevel = showsMicrophone ? 0 : nil
+        model.recordsSystemAudio = showsSystemAudio
         let root = RecordingHUDView(model: model, pauseShortcut: pauseShortcut, stopShortcut: stopShortcut,
                                     onTogglePause: onTogglePause, onStop: onStop,
                                     onRestart: onRestart, onDiscard: onDiscard)

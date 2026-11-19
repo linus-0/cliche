@@ -57,7 +57,11 @@ final class RecordingController {
 
     private var take: Take?
     /// Vrai entre le choix du mode et le vrai début de l'enregistrement (compte à rebours compris).
-    private var isPreparing = false
+    private(set) var isPreparing = false
+    /// Vrai pendant qu'une question est posée (supprimer ? recommencer ?) : les raccourcis attendent la réponse.
+    private var isAsking = false
+    /// Arrêt en cours : le fichier est en train d'être terminé.
+    private var finishing: Task<Void, Never>?
 
     init(host: RecordingHost, settings: AppSettings = .shared) {
         self.host = host
@@ -66,10 +70,14 @@ final class RecordingController {
 
     var isRecording: Bool { take != nil }
 
+    /// Vrai s'il faut encore un instant avant de pouvoir quitter l'app sans perdre de vidéo.
+    var hasUnfinishedRecording: Bool { take != nil || finishing != nil }
+
     // MARK: - Lancement
 
     /// ⌃⇧5 : ouvre le choix du mode, ou arrête l'enregistrement en cours.
     func toggle() {
+        guard !isAsking else { return }
         if take != nil {
             stop()
             return
@@ -134,17 +142,15 @@ final class RecordingController {
         if options.wantsMedia {
             let microphone = options.microphone ? Self.device(.audio, id: options.microphoneID) : nil
             let camera = options.camera ? Self.device(.video, id: options.cameraID) : nil
-            var missing: [String] = []
-            if options.microphone, microphone == nil { missing.append("le micro") }
-            if options.camera, camera == nil { missing.append("la caméra") }
             if microphone != nil || camera != nil {
-                do {
-                    media = try MediaCapture(microphone: microphone, camera: camera)
-                } catch {
-                    if microphone != nil { missing.append("le micro") }
-                    if camera != nil { missing.append("la caméra") }
-                }
+                // Les deux ensemble ; si l'un des deux est inutilisable (pris par une autre app…), l'autre seul.
+                media = (try? MediaCapture(microphone: microphone, camera: camera))
+                    ?? microphone.flatMap { try? MediaCapture(microphone: $0, camera: nil) }
+                    ?? camera.flatMap { try? MediaCapture(microphone: nil, camera: $0) }
             }
+            var missing: [String] = []
+            if options.microphone, media?.hasMicrophone != true { missing.append("le micro") }
+            if options.camera, media?.hasCamera != true { missing.append("la caméra") }
             options.microphone = media?.hasMicrophone ?? false
             options.camera = media?.hasCamera ?? false
             // On ne démarre pas en silence sans ce qui a été demandé : vingt minutes de tutoriel sans la voix,
@@ -164,17 +170,31 @@ final class RecordingController {
     }
 
     private func confirmWithout(_ missing: [String]) -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         let what = missing.joined(separator: " et ")
         alert.messageText = "Impossible d'utiliser \(what)"
         alert.informativeText = """
-        L'appareil est introuvable, déjà pris par une autre app, ou macOS n'autorise pas Cliché à s'en servir \
-        (Réglages Système › Confidentialité et sécurité). Tu peux enregistrer quand même, sans \(what).
+        Introuvable, déjà pris par une autre app, ou pas autorisé par macOS (Réglages Système › \
+        Confidentialité et sécurité). Tu peux enregistrer quand même, sans \(what).
         """
         alert.addButton(withTitle: "Enregistrer sans")
         alert.addButton(withTitle: "Annuler")
-        return alert.runModal() == .alertFirstButtonReturn
+        return ask(alert) == .alertFirstButtonReturn
+    }
+
+    /// Pose une question, puis rend la main à l'app qui était devant : sans cela, l'enregistrement
+    /// reprendrait avec Cliché au premier plan, et le premier clic ne servirait qu'à réveiller l'autre app.
+    /// Tant que la question est affichée, les raccourcis d'enregistrement attendent.
+    private func ask(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        let front = NSWorkspace.shared.frontmostApplication
+        isAsking = true
+        NSApp.activate(ignoringOtherApps: true)
+        let response = alert.runModal()
+        isAsking = false
+        if let front, !front.isTerminated, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            front.activate(options: [])
+        }
+        return response
     }
 
     /// Compte à rebours, puis enregistrement. Le micro et la caméra démarrent pendant le compte à rebours :
@@ -246,14 +266,14 @@ final class RecordingController {
             take.overlay = overlay
         }
         let hud = RecordingHUD(on: plan.screen,
+                               showsMicrophone: plan.options.microphone,
+                               showsSystemAudio: plan.options.systemAudio,
                                pauseShortcut: settings.shortcut(for: .pauseRecording)?.display,
                                stopShortcut: settings.shortcut(for: .record)?.display,
                                onTogglePause: { [weak self] in self?.togglePause() },
                                onStop: { [weak self] in self?.stop() },
                                onRestart: { [weak self] in self?.restart() },
                                onDiscard: { [weak self] in self?.discard() })
-        hud.model.recordsSystemAudio = plan.options.systemAudio
-        hud.model.microphoneLevel = plan.options.microphone ? 0 : nil
         hud.show()
         take.hud = hud
 
@@ -304,7 +324,7 @@ final class RecordingController {
 
     /// Met en pause, ou reprend (bouton du pupitre, ou raccourci clavier).
     func togglePause() {
-        guard let take else { return }
+        guard let take, !isAsking else { return }
         if take.recorder.isPaused {
             take.recorder.resume()
         } else {
@@ -332,14 +352,30 @@ final class RecordingController {
 
     /// Arrête l'enregistrement et l'ouvre dans l'éditeur.
     func stop() {
-        guard let take else { return }
+        guard let take, !isAsking else { return }
         self.take = nil
         tearDown(take)
-        Task { @MainActor in
+        finishing = Task { @MainActor in
+            defer { self.finishing = nil }
             do {
                 let result = try await take.recorder.stop()
                 take.media?.stop()
                 self.host?.recordingFinished(folder: result.folder)
+                // Ce qui avait été demandé et n'est pas dans l'enregistrement : mieux vaut le savoir tout de suite.
+                var missing: [String] = []
+                let options = take.plan.options
+                if options.microphone, result.info.audio?.contains(where: { $0.kind == AudioTrackKind.microphone }) != true {
+                    missing.append("le micro")
+                }
+                if options.systemAudio, result.info.audio?.contains(where: { $0.kind == AudioTrackKind.system }) != true {
+                    missing.append("le son du Mac")
+                }
+                if options.camera, result.info.cameraOffset == nil { missing.append("la caméra") }
+                if !missing.isEmpty {
+                    self.host?.recordingMessage("L'enregistrement est incomplet",
+                                                detail: "L'écran a bien été enregistré, mais pas \(missing.joined(separator: ", ni ")) : "
+                                                    + "rien n'est arrivé de ce côté-là, ou l'écriture a échoué.")
+                }
             } catch {
                 take.media?.stop()
                 RecordingStore.removeIfEmpty(take.recorder.folder)
@@ -353,14 +389,17 @@ final class RecordingController {
     private func confirm(_ take: Take, title: String, detail: String, action: String) -> Bool {
         let wasPaused = take.recorder.isPaused
         if !wasPaused { take.recorder.pause() }
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = detail
-        alert.addButton(withTitle: action)
-        alert.addButton(withTitle: "Continuer l'enregistrement")
-        let confirmed = alert.runModal() == .alertFirstButtonReturn
+        // « Continuer » d'abord : c'est lui que déclenchent Entrée et Échap, pas le bouton qui détruit.
+        let keep = alert.addButton(withTitle: "Continuer l'enregistrement")
+        keep.keyEquivalent = "\r"
+        let destroy = alert.addButton(withTitle: action)
+        destroy.hasDestructiveAction = true
+        destroy.keyEquivalent = ""
+        let confirmed = ask(alert) == .alertSecondButtonReturn
         if !confirmed, !wasPaused, self.take === take { take.recorder.resume() }
         return confirmed
     }
@@ -399,6 +438,8 @@ final class RecordingController {
 
     /// Avant de quitter l'app : termine le fichier, sinon la vidéo serait perdue.
     func finishBeforeQuitting() async {
+        // Un arrêt déjà demandé : on attend que le fichier soit terminé.
+        await finishing?.value
         guard let take else { return }
         self.take = nil
         tearDown(take)
