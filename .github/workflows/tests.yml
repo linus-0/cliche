@@ -55,8 +55,10 @@ jobs:
           if ! ./test.sh > test.log 2>&1; then
             echo "=== TESTS EN ÉCHEC ==="
             grep -E "error:|✘|recorded an issue|failed|Fatal|crashed" test.log | sed -E 's#^.*/Tests/#Tests/#' | sort -u | head -100
+            echo "=== EXCEPTION ==="
+            grep -E -A 22 "Terminating app due to uncaught exception|Fatal error|precondition failed" test.log | cut -c1-260 | head -70 || true
             echo "=== FIN DU JOURNAL ==="
-            tail -n 15 test.log
+            tail -n 6 test.log | cut -c1-260
             exit 1
           fi
           tail -n 3 test.log

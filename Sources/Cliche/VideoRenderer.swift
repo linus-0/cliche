@@ -304,7 +304,19 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol, 
 /// l'éditeur, à l'export MP4 et au GIF : ce qu'on voit est ce qu'on exporte.
 final class RenderCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// Les images composées sont écrites en Rec. 709, l'espace de couleurs annoncé pour la vidéo.
-    private static let outputSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    /// On prend celui que le système associe lui-même à une image vidéo marquée Rec. 709 : c'est avec
+    /// lui que la vidéo exportée sera relue, les couleurs font donc l'aller-retour sans changer.
+    /// (`CGColorSpace.itur_709` n'a pas la même courbe : les couleurs ressortiraient trop claires.)
+    static let outputSpace: CGColorSpace = {
+        let attachments = [
+            kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        ] as CFDictionary
+        return CVImageBufferCreateColorSpaceFromAttachments(attachments)?.takeRetainedValue()
+            ?? CGColorSpace(name: CGColorSpace.itur_709)
+            ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    }()
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
     private static let pixelBufferAttributes: PixelBufferAttributes = [

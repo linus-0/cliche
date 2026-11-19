@@ -126,16 +126,23 @@ func makeMovie(at url: URL, width: Int = 320, height: Int = 200, frames: Int = 3
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 44_100,
             AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 96_000
+            AVEncoderBitRateKey: 64_000
         ])
     }
     audioInputs.forEach { writer.add($0) }
+    if !tones.isEmpty {
+        // Comme pendant un vrai enregistrement : chaque piste avance sans attendre les autres.
+        input.expectsMediaDataInRealTime = true
+        audioInputs.forEach { $0.expectsMediaDataInRealTime = true }
+    }
     guard writer.startWriting() else { throw writer.error ?? VideoError.noFrame }
     writer.startSession(atSourceTime: .zero)
 
+    /// Ajouter une image ou du son à une piste qui n'est pas prête lève une exception : on attend, puis on renonce.
     func waitUntilReady(_ input: AVAssetWriterInput) async throws {
         var waited = 0
-        while !input.isReadyForMoreMediaData, waited < 2000 {
+        while !input.isReadyForMoreMediaData {
+            guard waited < 2000 else { throw VideoError.exportFailed("l'écriture de la vidéo de test n'avance plus") }
             try await Task.sleep(nanoseconds: 2_000_000)
             waited += 1
         }
