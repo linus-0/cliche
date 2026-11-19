@@ -218,9 +218,17 @@ private func writeRecording(in folder: URL, track: CursorTrack?) throws {
     #expect(contents.info.cameraOffset == nil && contents.cameraURL == nil)
     #expect(!FileManager.default.fileExists(atPath: camera.path))
     // La souris : ce qu'elle a fait pendant la pause a disparu, la suite est avancée de deux secondes.
+    // À la coupe (1,2 s), deux repères : où elle était au début de la pause, puis où elle est à la reprise,
+    // pour que le curseur saute au lieu de glisser.
     let times = contents.track.samples.map(\.t)
-    #expect(times.count == 3)
-    #expect(zip(times, [0, 1, 1.7]).allSatisfy { abs($0 - $1) < 0.001 }, "instants : \(times)")
+    #expect(times.count == 5)
+    #expect(zip(times, [0, 1, 1.196, 1.199, 1.7]).allSatisfy { abs($0 - $1) < 0.001 }, "instants : \(times)")
+    if contents.track.samples.count == 5 {
+        // Début de la pause : entre 0,2 (à 1 s) et 0,9 (une seconde plus tard), aux deux dixièmes du chemin.
+        #expect(abs(contents.track.samples[2].x - 0.34) < 0.01, "avant la coupe : \(contents.track.samples[2].x)")
+        // Reprise : entre 0,9 et 0,4, presque arrivée.
+        #expect(abs(contents.track.samples[3].x - 0.547) < 0.01, "après la coupe : \(contents.track.samples[3].x)")
+    }
     #expect(!contents.track.samples.contains { $0.x == 0.9 })
 
     // Un fichier son déclaré mais absent du dossier est ignoré à l'ouverture.
