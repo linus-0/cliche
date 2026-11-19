@@ -99,18 +99,20 @@ enum Renderer {
     }
 
     /// Masque blanc (zones gardées) sur fond noir, dans le repère de la composition.
-    static func drawMask(_ doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext, kinds: Set<Tool>?) {
+    /// Sans `matching` : la capture entière, dans son cadre arrondi. Avec : les zones des annotations retenues.
+    static func drawMask(_ doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext,
+                         matching: ((Annotation) -> Bool)? = nil) {
         ctx.setFillColor(CGColor(gray: 0, alpha: 1))
         ctx.fill(CGRect(origin: .zero, size: layout.size))
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         let s = doc.pixelScale
-        guard let kinds else {
+        guard let matching else {
             ctx.addPath(roundedRectPath(layout.imageRect, radius: CGFloat(doc.cornerRadius) * s))
             ctx.fillPath()
             return
         }
         ctx.translateBy(x: layout.imageRect.minX, y: layout.imageRect.minY)
-        for a in doc.annotations where kinds.contains(a.kind) {
+        for a in doc.annotations where matching(a) {
             let r = a.rect.standardized
             guard r.width > 0, r.height > 0 else { continue }
             ctx.addPath(roundedRectPath(r, radius: 6 * s))
@@ -176,7 +178,8 @@ enum Renderer {
         for a in doc.annotations where a.kind == .blur || a.kind == .pixelate {
             let r = a.rect.standardized
             guard r.width > 0, r.height > 0 else { continue }
-            guard let filtered = (a.kind == .blur ? doc.blurredImage : doc.pixelatedImage) else { continue }
+            guard let filtered = (a.kind == .blur ? doc.blurredImage(level: a.size) : doc.pixelatedImage(level: a.size))
+            else { continue }
             ctx.saveGState()
             ctx.addPath(roundedRectPath(r, radius: 6 * s))
             ctx.clip()

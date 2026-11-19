@@ -1,7 +1,61 @@
 import SwiftUI
 
-// Réglages de montage d'un enregistrement, affichés dans la colonne de droite :
-// zooms (réglages généraux et zoom sélectionné) et curseur de la souris.
+// Réglages de montage d'un enregistrement, affichés dans la colonne de droite sous trois onglets :
+// zooms (réglages généraux et zoom sélectionné), curseur de la souris, cadre.
+
+// MARK: - Onglets
+
+enum RecordingInspectorTab: String, CaseIterable, Identifiable {
+    case zooms, cursor, frame
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .zooms: return "Zooms"
+        case .cursor: return "Curseur"
+        case .frame: return "Cadre"
+        }
+    }
+}
+
+/// Colonne de droite de l'éditeur d'un enregistrement.
+struct RecordingInspector: View {
+    @ObservedObject var doc: EditorDocument
+    @ObservedObject var state: RecordingEditorState
+    /// L'onglet ouvert est retenu d'un enregistrement à l'autre.
+    @AppStorage("inspector.recordingTab") private var storedTab = RecordingInspectorTab.zooms.rawValue
+
+    var body: some View {
+        let tab = RecordingInspectorTab(rawValue: storedTab) ?? .zooms
+        VStack(spacing: 0) {
+            Picker("Réglages", selection: $storedTab) {
+                ForEach(RecordingInspectorTab.allCases) { tab in
+                    Text(tab.title).tag(tab.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    switch tab {
+                    case .zooms: ZoomInspectorSection(state: state, doc: doc)
+                    case .cursor: CursorInspectorSection(state: state)
+                    case .frame: FrameInspector(doc: doc)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        // Sélectionner un zoom dans la ligne de temps montre ses réglages.
+        .onChange(of: state.selectedSegmentID) { _, selected in
+            if selected != nil { storedTab = RecordingInspectorTab.zooms.rawValue }
+        }
+    }
+}
 
 // MARK: - Annulation des réglages continus
 
@@ -56,11 +110,13 @@ private extension View {
 
 struct ZoomInspectorSection: View {
     @ObservedObject var state: RecordingEditorState
+    @ObservedObject var doc: EditorDocument
 
     @State private var undo = RecordingUndoGrouping()
 
-    init(state: RecordingEditorState) {
+    init(state: RecordingEditorState, doc: EditorDocument) {
         _state = ObservedObject(wrappedValue: state)
+        _doc = ObservedObject(wrappedValue: doc)
     }
 
     var body: some View {
@@ -113,6 +169,7 @@ struct ZoomInspectorSection: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            ZoomTargetPicker(doc: doc, state: state, segment: segment, undo: undo)
             SliderRow(title: "Force", value: selectedScaleBinding(segment.id), range: 1.05...6) { RecordingUIFormat.factor($0) }
             SwitchRow(title: "Suivre la souris", isOn: followBinding(segment.id))
                 .dimmed(!state.hasCursor)
@@ -208,6 +265,129 @@ struct ZoomInspectorSection: View {
                 state.edit = edit
             }
         )
+    }
+}
+
+// MARK: - Cible d'un zoom
+
+/// Mini-carte pour choisir où pointe un zoom : une image de la vidéo, et le cadre de ce que le zoom
+/// montrera. On glisse le cadre (ou on clique) pour viser un autre endroit.
+struct ZoomTargetPicker: View {
+    @ObservedObject var doc: EditorDocument
+    @ObservedObject var state: RecordingEditorState
+    let segment: ZoomSegment
+    let undo: RecordingUndoGrouping
+
+    /// Image de la vidéo au milieu du zoom, limitée à la zone gardée par le recadrage.
+    @State private var frame: CGImage?
+
+    private struct FrameKey: Equatable {
+        var id: UUID
+        var crop: CropInsets
+    }
+
+    var body: some View {
+        let crop = doc.cropRect
+        let aspect = crop.width > 0 && crop.height > 0 ? crop.width / crop.height : 1.6
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Cible")
+                .font(.callout)
+            GeometryReader { geo in
+                let size = geo.size
+                ZStack(alignment: .topLeading) {
+                    if let frame {
+                        Image(decorative: frame, scale: 1)
+                            .resizable()
+                            .frame(width: size.width, height: size.height)
+                    } else {
+                        Color.primary.opacity(0.08)
+                    }
+                    targetFrame(in: size)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in setCenter(value.location, in: size) }
+                )
+            }
+            .aspectRatio(aspect, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+            )
+            .help("Glisse le cadre pour choisir l'endroit que ce zoom montre")
+            Text(segment.followsCursor
+                 ? "Glisse le cadre pour fixer ce zoom sur un endroit précis : il ne suivra plus la souris."
+                 : "Ce zoom reste sur cet endroit. Glisse le cadre pour en viser un autre.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .task(id: FrameKey(id: segment.id, crop: doc.cropInsets)) {
+            await loadFrame()
+        }
+    }
+
+    /// Centre du zoom, en position normalisée dans la zone visible (après recadrage).
+    private var visibleCenter: CGPoint {
+        let source = doc.sourceSize
+        let crop = doc.cropRect
+        guard source.width > 0, source.height > 0, crop.width > 0, crop.height > 0 else {
+            return CGPoint(x: 0.5, y: 0.5)
+        }
+        let x = (segment.centerX * Double(source.width) - Double(crop.minX)) / Double(crop.width)
+        let y = (segment.centerY * Double(source.height) - Double(crop.minY)) / Double(crop.height)
+        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    }
+
+    /// Ce que le zoom montre : un cadre de côté 1/force, gardé à l'intérieur de l'image comme le fait la caméra.
+    private func targetFrame(in size: CGSize) -> some View {
+        let side = 1 / max(segment.scale, 1)
+        let center = visibleCenter
+        let x = min(max(Double(center.x) - side / 2, 0), 1 - side)
+        let y = min(max(Double(center.y) - side / 2, 0), 1 - side)
+        let rect = CGRect(x: x * Double(size.width), y: y * Double(size.height),
+                          width: side * Double(size.width), height: side * Double(size.height))
+        return ZStack(alignment: .topLeading) {
+            // Tout ce que le zoom laisse hors champ est assombri.
+            Path { path in
+                path.addRect(CGRect(origin: .zero, size: size))
+                path.addRect(rect)
+            }
+            .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+            Rectangle()
+                .strokeBorder(Color.white, lineWidth: 1.5)
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func setCenter(_ location: CGPoint, in size: CGSize) {
+        let source = doc.sourceSize
+        let crop = doc.cropRect
+        guard size.width > 0, size.height > 0, source.width > 0, source.height > 0 else { return }
+        let visibleX = min(max(Double(location.x / size.width), 0), 1)
+        let visibleY = min(max(Double(location.y / size.height), 0), 1)
+        // Position dans la zone visible → position dans toute la zone enregistrée.
+        let x = (Double(crop.minX) + visibleX * Double(crop.width)) / Double(source.width)
+        let y = (Double(crop.minY) + visibleY * Double(crop.height)) / Double(source.height)
+        undo.change("cible-\(segment.id.uuidString)", in: state) {
+            state.setZoomCenter(segment.id, x: x, y: y)
+        }
+    }
+
+    private func loadFrame() async {
+        guard let video = doc.video else { return }
+        let image = await video.frame(at: (segment.start + segment.end) / 2)
+        let crop = doc.cropRect
+        if let image, crop.width >= 1, crop.height >= 1,
+           image.width == Int(doc.sourceSize.width), image.height == Int(doc.sourceSize.height) {
+            frame = image.cropping(to: crop) ?? image
+        } else {
+            frame = image
+        }
     }
 }
 

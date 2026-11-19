@@ -15,6 +15,8 @@ struct EditorView: View {
 
     /// Hauteur de la ligne de temps d'un enregistrement.
     static let recordingTimelineHeight: CGFloat = 158
+    /// Largeur du panneau de réglages, à droite.
+    static let inspectorWidth: CGFloat = 268
 
     var body: some View {
         Group {
@@ -67,25 +69,33 @@ extension EditorView {
     private var classicBody: some View {
         VStack(spacing: 0) {
             TopBar(doc: doc, onCopy: onCopy, onSave: onSave)
+                .disabled(doc.isCropping)
                 .zIndex(1)
             Divider()
             HStack(spacing: 0) {
                 ToolStrip(doc: doc)
+                    .disabled(doc.isCropping)
                     .zIndex(1)
                 Divider()
                 VStack(spacing: 0) {
-                    CanvasRepresentable(doc: doc)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
+                    if doc.isCropping {
+                        CropStage(doc: doc)
+                    } else {
+                        CanvasRepresentable(doc: doc)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    }
                     if doc.video != nil {
                         Divider()
                         TimelineBar(doc: doc, onPreview: onPreview)
+                            .disabled(doc.isCropping)
                             .zIndex(1)
                     }
                 }
                 Divider()
                 InspectorView(doc: doc)
-                    .frame(width: 268)
+                    .frame(width: Self.inspectorWidth)
+                    .disabled(doc.isCropping)
             }
         }
     }
@@ -94,21 +104,28 @@ extension EditorView {
     private func recordingBody(state: RecordingEditorState, player: RecordingPlayerController) -> some View {
         VStack(spacing: 0) {
             RecordingTopBar(doc: doc, state: state, onCopy: onCopy, onSave: onSave)
+                .disabled(doc.isCropping)
                 .zIndex(1)
             Divider()
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    RecordingPlayerRepresentable(controller: player)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
+                    if doc.isCropping {
+                        CropStage(doc: doc)
+                    } else {
+                        RecordingPlayerRepresentable(controller: player)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    }
                     Divider()
-                    RecordingTimelineView(state: state)
+                    RecordingTimelineView(state: state, filmstrip: doc.filmstrip)
                         .frame(height: Self.recordingTimelineHeight)
+                        .disabled(doc.isCropping)
                         .zIndex(1)
                 }
                 Divider()
                 InspectorView(doc: doc)
-                    .frame(width: 268)
+                    .frame(width: Self.inspectorWidth)
+                    .disabled(doc.isCropping)
             }
         }
     }
@@ -264,22 +281,41 @@ struct TopBar: View {
     let onSave: () -> Void
 
     var body: some View {
+        // Les réglages affichés sont ceux qui servent : à l'annotation sélectionnée, sinon à l'outil en main.
+        let kind = doc.selected?.kind ?? doc.tool
         HStack(spacing: 14) {
-            ColorRow(doc: doc)
-            Divider().frame(height: 22)
-            Picker("Taille", selection: sizeBinding) {
-                Text("S").tag(0)
-                Text("M").tag(1)
-                Text("L").tag(2)
-                Text("XL").tag(3)
+            if kind.usesColor {
+                ColorRow(doc: doc)
+                Divider().frame(height: 22)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 150)
-            .help("Épaisseur du trait / taille du texte")
-            Toggle("Remplir", isOn: filledBinding)
-                .toggleStyle(.checkbox)
-                .help("Formes : remplissage translucide. Texte : bulle colorée.")
+            if kind.usesSize {
+                if kind.isRegion {
+                    Text("Force")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Picker("Taille", selection: sizeBinding) {
+                    Text("S").tag(0)
+                    Text("M").tag(1)
+                    Text("L").tag(2)
+                    Text("XL").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+                .help(kind.sizeHelp)
+            }
+            if kind.usesFill {
+                Toggle("Remplir", isOn: filledBinding)
+                    .toggleStyle(.checkbox)
+                    .help(kind == .text ? "Texte dans une bulle colorée" : "Remplissage translucide de la forme")
+            }
+            if let hint = kind.hint {
+                Text(hint)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             Spacer(minLength: 8)
             Button { doc.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .buttonStyle(.borderless)
@@ -376,40 +412,43 @@ struct ToolStrip: View {
                         .padding(.vertical, 4)
                 }
                 ForEach(groups[groupIndex]) { tool in
-                    ToolButton(tool: tool, isOn: doc.tool == tool) {
+                    StripButton(symbol: tool.symbol, help: "\(tool.label) (\(tool.key.uppercased()))", isOn: doc.tool == tool) {
                         doc.tool = tool
+                    }
+                }
+                if groupIndex == 0 {
+                    StripButton(symbol: "crop", help: "Recadrer à la souris (K)", isOn: doc.isCropping) {
+                        doc.beginCropping()
                     }
                 }
             }
             Spacer()
-            Button {
+            StripButton(symbol: "trash", help: "Effacer toutes les annotations (annulable avec ⌘Z)", isOn: false) {
                 doc.clearAll()
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 36, height: 34)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             .disabled(doc.annotations.isEmpty)
-            .help("Effacer toutes les annotations (annulable avec ⌘Z)")
         }
         .padding(.vertical, 10)
         .frame(width: 54)
     }
 }
 
-struct ToolButton: View {
-    let tool: Tool
+/// Bouton de la barre verticale : un symbole, mis en valeur quand il est actif.
+struct StripButton: View {
+    let symbol: String
+    let help: String
     let isOn: Bool
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
+
     var body: some View {
         Button(action: action) {
-            Image(systemName: tool.symbol)
+            Image(systemName: symbol)
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 36, height: 34)
                 .foregroundStyle(isOn ? Color.white : Color.primary)
+                .opacity(isEnabled ? 1 : 0.35)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(isOn ? Color.accentColor : Color.clear)
@@ -417,7 +456,7 @@ struct ToolButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(tool.label) (\(tool.key.uppercased()))")
+        .help(help)
     }
 }
 
@@ -426,23 +465,33 @@ struct ToolButton: View {
 struct InspectorView: View {
     @ObservedObject var doc: EditorDocument
 
+    var body: some View {
+        if let state = doc.recording {
+            // Enregistrement : trois onglets plutôt qu'une longue colonne à faire défiler.
+            RecordingInspector(doc: doc, state: state)
+        } else {
+            ScrollView {
+                FrameInspector(doc: doc)
+                    .padding(16)
+            }
+        }
+    }
+}
+
+/// Fond, cadre, recadrage, format : les réglages communs aux images, aux vidéos et aux enregistrements.
+struct FrameInspector: View {
+    @ObservedObject var doc: EditorDocument
+
     private let columns = Array(repeating: GridItem(.fixed(40), spacing: 8), count: 5)
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if let state = doc.recording {
-                    ZoomInspectorSection(state: state)
-                    CursorInspectorSection(state: state)
-                }
-                backgroundSection
-                frameSection
-                cropSection
-                formatSection
-                optionsSection
-                infoFooter
-            }
-            .padding(16)
+        VStack(alignment: .leading, spacing: 22) {
+            backgroundSection
+            frameSection
+            cropSection
+            formatSection
+            optionsSection
+            infoFooter
         }
     }
 
@@ -491,9 +540,16 @@ struct InspectorView: View {
     }
 
     private var cropSection: some View {
-        let w = Double(doc.sourceImage.width)
-        let h = Double(doc.sourceImage.height)
+        let w = doc.sourceImage.width
+        let h = doc.sourceImage.height
         return InspectorSection("Recadrage") {
+            Button {
+                beginCropping()
+            } label: {
+                Label("Recadrer à la souris", systemImage: "crop")
+                    .frame(maxWidth: .infinity)
+            }
+            .help("Tirer les bords directement sur l'image (touche K)")
             Button {
                 doc.autoCrop()
             } label: {
@@ -501,10 +557,17 @@ struct InspectorView: View {
                     .frame(maxWidth: .infinity)
             }
             .help("Détecte et retire les bandes noires ou les marges unies autour de l'image")
-            SliderRow(title: "Haut", value: cropBinding(\.top), range: 0...max(1, h / 2)) { "\(Int($0)) px" }
-            SliderRow(title: "Bas", value: cropBinding(\.bottom), range: 0...max(1, h / 2)) { "\(Int($0)) px" }
-            SliderRow(title: "Gauche", value: cropBinding(\.left), range: 0...max(1, w / 2)) { "\(Int($0)) px" }
-            SliderRow(title: "Droite", value: cropBinding(\.right), range: 0...max(1, w / 2)) { "\(Int($0)) px" }
+            // Marges retirées de chaque côté, au pixel près.
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow {
+                    CropField(title: "Haut", value: cropBinding(\.top), limit: h)
+                    CropField(title: "Bas", value: cropBinding(\.bottom), limit: h)
+                }
+                GridRow {
+                    CropField(title: "Gauche", value: cropBinding(\.left), limit: w)
+                    CropField(title: "Droite", value: cropBinding(\.right), limit: w)
+                }
+            }
             if !doc.cropInsets.isZero {
                 Button("Retirer le recadrage") { doc.setCrop(.zero) }
                     .buttonStyle(.link)
@@ -513,12 +576,21 @@ struct InspectorView: View {
         }
     }
 
-    private func cropBinding(_ edge: WritableKeyPath<CropInsets, Int>) -> Binding<Double> {
+    /// Pour un enregistrement, on recadre sur l'image de la tête de lecture.
+    private func beginCropping() {
+        if let state = doc.recording {
+            if state.isPlaying { state.togglePlay() }
+            doc.seek(to: state.timeline.sourceTime(output: state.currentTime))
+        }
+        doc.beginCropping()
+    }
+
+    private func cropBinding(_ edge: WritableKeyPath<CropInsets, Int>) -> Binding<Int> {
         Binding(
-            get: { Double(doc.cropInsets[keyPath: edge]) },
+            get: { doc.cropInsets[keyPath: edge] },
             set: { value in
                 var insets = doc.cropInsets
-                insets[keyPath: edge] = Int(value.rounded())
+                insets[keyPath: edge] = max(0, value)
                 doc.setCrop(insets)
             }
         )
@@ -610,6 +682,32 @@ struct InspectorView: View {
         guard panel.runModal() == .OK, let url = panel.url, let loaded = ImageLoader.load(url: url) else { return }
         doc.backgroundImage = loaded.image
         setBackground(.image)
+    }
+}
+
+/// Marge retirée d'un côté, en pixels : un champ à saisir et deux flèches.
+struct CropField: View {
+    let title: String
+    @Binding var value: Int
+    /// Dimension de l'image dans ce sens : la marge ne peut pas la dépasser.
+    let limit: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .leading)
+            TextField(title, value: $value, format: .number.grouping(.never))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 46)
+            Stepper(title, value: $value, in: 0...max(limit, 0))
+                .labelsHidden()
+                .controlSize(.small)
+        }
+        .help("\(title) : pixels retirés de ce côté")
     }
 }
 

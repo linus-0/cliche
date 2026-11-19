@@ -97,6 +97,8 @@ final class EditorDocument: ObservableObject {
     let recordingFolder: URL?
     /// Images des curseurs vus pendant l'enregistrement, préparées une fois.
     let cursorImages: [Int: CursorImage]
+    /// Vignettes de la vidéo, pour la ligne de temps d'un enregistrement.
+    let filmstrip: Filmstrip?
     private var recordingObservers = Set<AnyCancellable>()
 
     // Annotations
@@ -151,8 +153,9 @@ final class EditorDocument: ObservableObject {
     /// Réglage en cours de modification continue (curseur qu'on glisse) : voir `pushUndo(grouping:)`.
     private var undoGroupKey: String?
     private var undoGroupDate = Date.distantPast
-    private var blurCache: CGImage?
-    private var pixelCache: CGImage?
+    /// Capture floutée / pixellisée, calculée une fois par force (S, M, L, XL).
+    private var blurCache: [Int: CGImage] = [:]
+    private var pixelCache: [Int: CGImage] = [:]
     private var toastToken = 0
     private static let ciContext = CIContext(options: nil)
 
@@ -189,6 +192,11 @@ final class EditorDocument: ObservableObject {
         self.recordingInfo = recordingInfo
         self.recordingFolder = recordingFolder
         self.cursorImages = recording.map { CursorImageLibrary.images(for: $0.track) } ?? [:]
+        if recording != nil, let video {
+            self.filmstrip = Filmstrip(video: video)
+        } else {
+            self.filmstrip = nil
+        }
 
         let defaults = UserDefaults.standard
         self.color = RGBA(hexString: defaults.string(forKey: Keys.color) ?? "") ?? RGBA.annotationPalette[0]
@@ -283,8 +291,31 @@ final class EditorDocument: ObservableObject {
         } else {
             image = sourceImage.cropping(to: rect) ?? sourceImage
         }
-        blurCache = nil
-        pixelCache = nil
+        blurCache = [:]
+        pixelCache = [:]
+    }
+
+    // MARK: - Recadrage à la souris
+
+    /// Recadrage en cours de réglage à la souris : rectangle gardé, en pixels de l'image d'origine
+    /// (origine en haut à gauche). nil hors de ce mode.
+    @Published var cropDraft: CGRect?
+
+    var isCropping: Bool { cropDraft != nil }
+
+    func beginCropping() {
+        selectedID = nil
+        cropDraft = cropRect
+    }
+
+    func applyCropDraft() {
+        guard let draft = cropDraft else { return }
+        cropDraft = nil
+        setCrop(CropMath.insets(for: draft, in: sourceSize))
+    }
+
+    func cancelCropping() {
+        cropDraft = nil
     }
 
     // MARK: - Vidéo
@@ -331,23 +362,25 @@ final class EditorDocument: ObservableObject {
     func setColor(_ newColor: RGBA) {
         color = newColor
         UserDefaults.standard.set(newColor.hexString, forKey: Keys.color)
-        modifySelected { $0.color = newColor }
+        modifySelected(ifKind: \.usesColor) { $0.color = newColor }
     }
 
     func setSize(_ level: Int) {
         sizeLevel = level
         UserDefaults.standard.set(level, forKey: Keys.size)
-        modifySelected { $0.size = level }
+        modifySelected(ifKind: \.usesSize) { $0.size = level }
     }
 
     func setFilled(_ value: Bool) {
         filled = value
         UserDefaults.standard.set(value, forKey: Keys.filled)
-        modifySelected { $0.filled = value }
+        modifySelected(ifKind: \.usesFill) { $0.filled = value }
     }
 
-    private func modifySelected(_ change: (inout Annotation) -> Void) {
-        guard let id = selectedID, let position = index(of: id), annotations[position].kind.usesStyle else { return }
+    /// Applique le réglage à l'annotation sélectionnée, si son genre s'en sert.
+    private func modifySelected(ifKind capability: KeyPath<Tool, Bool>, _ change: (inout Annotation) -> Void) {
+        guard let id = selectedID, let position = index(of: id),
+              annotations[position].kind[keyPath: capability] else { return }
         var updated = annotations[position]
         change(&updated)
         guard updated != annotations[position] else { return }
@@ -355,11 +388,12 @@ final class EditorDocument: ObservableObject {
         annotations[position] = updated
     }
 
+    /// La barre du haut reprend le style de l'annotation sélectionnée.
     private func syncStyleFromSelection() {
-        guard let a = selected, a.kind.usesStyle else { return }
-        color = a.color
-        sizeLevel = a.size
-        filled = a.filled
+        guard let a = selected else { return }
+        if a.kind.usesColor { color = a.color }
+        if a.kind.usesSize { sizeLevel = a.size }
+        if a.kind.usesFill { filled = a.filled }
     }
 
     // MARK: - Annotations
@@ -555,33 +589,35 @@ final class EditorDocument: ObservableObject {
         return CanvasLayout(size: CGSize(width: width, height: height), imageRect: rect)
     }
 
-    // MARK: - Flou / pixellisation (calculés une seule fois)
+    // MARK: - Flou / pixellisation (calculés une seule fois par force)
 
-    var blurredImage: CGImage? {
-        if blurCache == nil {
-            let input = CIImage(cgImage: image)
-            let filter = CIFilter.gaussianBlur()
-            filter.inputImage = input.clampedToExtent()
-            filter.radius = Float(16 * pixelScale)
-            if let output = filter.outputImage?.cropped(to: input.extent) {
-                blurCache = Self.ciContext.createCGImage(output, from: input.extent)
-            }
-        }
-        return blurCache
+    /// La capture entière floutée, à la force `level` (0 = S … 3 = XL).
+    func blurredImage(level: Int) -> CGImage? {
+        let level = Metrics.level(level)
+        if let cached = blurCache[level] { return cached }
+        let input = CIImage(cgImage: image)
+        let filter = CIFilter.gaussianBlur()
+        filter.inputImage = input.clampedToExtent()
+        filter.radius = Float(Metrics.blurRadius(level) * pixelScale)
+        guard let output = filter.outputImage?.cropped(to: input.extent),
+              let result = Self.ciContext.createCGImage(output, from: input.extent) else { return nil }
+        blurCache[level] = result
+        return result
     }
 
-    var pixelatedImage: CGImage? {
-        if pixelCache == nil {
-            let input = CIImage(cgImage: image)
-            let filter = CIFilter.pixellate()
-            filter.inputImage = input.clampedToExtent()
-            filter.scale = Float(12 * pixelScale)
-            filter.center = .zero
-            if let output = filter.outputImage?.cropped(to: input.extent) {
-                pixelCache = Self.ciContext.createCGImage(output, from: input.extent)
-            }
-        }
-        return pixelCache
+    /// La capture entière pixellisée, à la force `level` (0 = S … 3 = XL).
+    func pixelatedImage(level: Int) -> CGImage? {
+        let level = Metrics.level(level)
+        if let cached = pixelCache[level] { return cached }
+        let input = CIImage(cgImage: image)
+        let filter = CIFilter.pixellate()
+        filter.inputImage = input.clampedToExtent()
+        filter.scale = Float(Metrics.pixelSize(level) * pixelScale)
+        filter.center = .zero
+        guard let output = filter.outputImage?.cropped(to: input.extent),
+              let result = Self.ciContext.createCGImage(output, from: input.extent) else { return nil }
+        pixelCache[level] = result
+        return result
     }
 
     // MARK: - Export

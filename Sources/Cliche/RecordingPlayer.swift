@@ -36,6 +36,8 @@ final class RecordingPlayerController {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self, self.state.isPlaying, !self.seeking else { return }
             self.state.currentTime = min(max(0, time.seconds), self.state.outputDuration)
+            // Ligne de temps agrandie : elle suit la tête de lecture.
+            self.state.revealPlayhead()
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
                                                              queue: .main) { [weak self] note in
@@ -104,7 +106,8 @@ final class RecordingPlayerController {
 
     private func rebuild() {
         // Pendant un export, seule la progression change : inutile de reconstruire.
-        guard doc.exportProgress == nil else { return }
+        // Pendant le réglage du recadrage non plus : il ne s'applique qu'à la validation.
+        guard doc.exportProgress == nil, !doc.isCropping else { return }
         guard let (composition, videoComposition) = try? VideoRenderer.makeComposition(
             doc, maxSize: VideoRenderer.previewMaxSize) else { return }
 

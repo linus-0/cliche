@@ -320,6 +320,13 @@ final class RecordingEditorState: ObservableObject {
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
 
+    // Affichage de la ligne de temps (ne fait pas partie du montage).
+    /// 1 = tout le montage tient dans la largeur ; au-delà, on n'en voit qu'une partie.
+    @Published private(set) var timelineZoom = 1.0
+    /// Début de la partie visible, en fraction de la durée du montage (de 0 à 1 − 1/zoom).
+    @Published private(set) var timelineScroll = 0.0
+    static let maximumTimelineZoom = 64.0
+
     /// Durée de la vidéo source.
     let duration: Double
     let track: CursorTrack
@@ -364,11 +371,46 @@ final class RecordingEditorState: ObservableObject {
     func seek(toOutput time: Double) {
         let clamped = max(0, min(time, outputDuration))
         currentTime = clamped
+        revealPlayhead()
         onSeek?(clamped)
     }
 
     func togglePlay() {
         onTogglePlay?()
+    }
+
+    // MARK: Zoom et défilement de la ligne de temps
+
+    /// Part du montage visible dans la ligne de temps.
+    var timelineVisibleFraction: Double { 1 / max(timelineZoom, 1) }
+
+    /// Change le zoom de la ligne de temps en gardant fixe l'instant situé à `anchor`
+    /// (fraction de la largeur visible, 0 = bord gauche, 1 = bord droit).
+    func setTimelineZoom(_ value: Double, anchor: Double = 0.5) {
+        let zoom = min(max(value, 1), Self.maximumTimelineZoom)
+        guard zoom != timelineZoom else { return }
+        let pinned = timelineScroll + anchor * timelineVisibleFraction
+        timelineZoom = zoom
+        setTimelineScroll(pinned - anchor / zoom)
+    }
+
+    /// `value` : début de la partie visible, en fraction de la durée du montage.
+    func setTimelineScroll(_ value: Double) {
+        let bounded = min(max(value, 0), max(0, 1 - timelineVisibleFraction))
+        if bounded != timelineScroll { timelineScroll = bounded }
+    }
+
+    /// Fait défiler juste assez pour que la tête de lecture soit visible. Pendant la lecture,
+    /// quand elle atteint le bord droit, on avance d'une « page ».
+    func revealPlayhead() {
+        guard timelineZoom > 1, outputDuration > 0 else { return }
+        let position = min(max(currentTime / outputDuration, 0), 1)
+        let visible = timelineVisibleFraction
+        if position < timelineScroll {
+            setTimelineScroll(position - visible * 0.1)
+        } else if position > timelineScroll + visible {
+            setTimelineScroll(position - visible * 0.1)
+        }
     }
 
     // MARK: Annulation
@@ -598,6 +640,16 @@ final class RecordingEditorState: ObservableObject {
         guard newEnd - newStart >= minimum - 0.0001 else { return }
         edit.segments[index].start = newStart
         edit.segments[index].end = newEnd
+        edit.segments[index].isAutomatic = false
+    }
+
+    /// Choisit à la main le point visé par un zoom (position normalisée dans la zone enregistrée).
+    /// Le zoom reste alors sur ce point : il ne suit plus la souris. Geste continu.
+    func setZoomCenter(_ id: UUID, x: Double, y: Double) {
+        guard let index = edit.segments.firstIndex(where: { $0.id == id }), x.isFinite, y.isFinite else { return }
+        edit.segments[index].centerX = min(max(x, 0), 1)
+        edit.segments[index].centerY = min(max(y, 0), 1)
+        edit.segments[index].followsCursor = false
         edit.segments[index].isAutomatic = false
     }
 

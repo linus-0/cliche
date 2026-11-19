@@ -11,6 +11,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private var currentLayout = CanvasLayout(size: .zero, imageRect: .zero)
     private var lastTool: Tool
 
+    // Zoom et déplacement dans l'image
+    /// 1 = composition ajustée à la vue. Au-delà, elle est agrandie.
+    private var zoom: CGFloat = 1
+    /// Décalage de la composition par rapport au centre de la vue, en points de la vue.
+    private var pan = CGPoint.zero
+    /// Échelle d'affichage quand la composition est ajustée à la vue.
+    private var fitScale: CGFloat = 1
+    /// Agrandissement maximal : 8 points d'écran pour un point de la capture (800 %).
+    private static let maximumPointScale: CGFloat = 8
+
     private enum Drag {
         case none
         case creating(id: UUID, start: CGPoint)
@@ -23,11 +33,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     /// Partie fixe de la composition (fond, capture, ombre), rendue une fois à la résolution de l'écran.
     /// La redessiner à chaque mouvement de souris coûtait ~130 ms sur une grande capture Retina,
     /// contre ~20 ms en la gardant en cache : le dessin d'annotations reste fluide.
+    /// Seule la partie visible dans la vue est rendue : quand on zoome, l'image entière serait énorme.
     private struct BaseCache {
         let bitmap: CGImage
         let pixelWidth: Int
         let pixelHeight: Int
         let displayScale: CGFloat
+        /// Coin haut gauche de la partie rendue, par rapport à celui de la composition (points de la vue).
+        let offset: CGPoint
         let layout: CanvasLayout
         let image: CGImage
         let background: Background
@@ -101,19 +114,117 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     // MARK: - Géométrie
 
+    private static let margin: CGFloat = 28
+
     private func updateGeometry() {
         currentLayout = doc.layout()
         let size = currentLayout.size
         guard size.width > 0, size.height > 0 else { return }
-        let margin: CGFloat = 28
-        let availableW = max(bounds.width - margin * 2, 40)
-        let availableH = max(bounds.height - margin * 2, 40)
-        var scale = min(availableW / size.width, availableH / size.height)
-        scale = min(scale, 1 / doc.pixelScale) // jamais au-delà de la taille réelle
-        displayScale = max(scale, 0.02)
+        let availableW = max(bounds.width - Self.margin * 2, 40)
+        let availableH = max(bounds.height - Self.margin * 2, 40)
+        var fit = min(availableW / size.width, availableH / size.height)
+        fit = min(fit, 1 / doc.pixelScale) // ajustée à la vue, mais jamais au-delà de la taille réelle
+        fitScale = max(fit, 0.02)
+        displayScale = min(fitScale * max(zoom, 1), largestScale)
+        zoom = displayScale / fitScale
         let w = size.width * displayScale
         let h = size.height * displayScale
-        canvasOrigin = CGPoint(x: ((bounds.width - w) / 2).rounded(), y: ((bounds.height - h) / 2).rounded())
+        // La composition ne se déplace que dans le sens où elle dépasse de la vue.
+        let slackX = (w - bounds.width) / 2 + Self.margin
+        let slackY = (h - bounds.height) / 2 + Self.margin
+        pan.x = w > bounds.width ? min(max(pan.x, -slackX), slackX) : 0
+        pan.y = h > bounds.height ? min(max(pan.y, -slackY), slackY) : 0
+        canvasOrigin = CGPoint(x: ((bounds.width - w) / 2 + pan.x).rounded(),
+                               y: ((bounds.height - h) / 2 + pan.y).rounded())
+    }
+
+    /// Plus grande échelle d'affichage permise.
+    private var largestScale: CGFloat {
+        max(Self.maximumPointScale / doc.pixelScale, fitScale)
+    }
+
+    private var isZoomed: Bool { zoom > 1.0001 }
+
+    // MARK: - Zoom et déplacement
+
+    /// Change l'agrandissement en gardant fixe le point de l'image situé sous `anchor` (repère de la vue).
+    /// Sans ancre, on zoome autour du centre de la vue.
+    private func setZoom(_ value: CGFloat, anchor: CGPoint? = nil) {
+        updateGeometry()
+        let anchor = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let newZoom = min(max(value, 1), largestScale / fitScale)
+        guard abs(newZoom - zoom) > 0.0001 else { return }
+        // Point de la composition sous l'ancre, avant le changement.
+        let before = CGPoint(x: (anchor.x - canvasOrigin.x) / displayScale,
+                             y: (anchor.y - canvasOrigin.y) / displayScale)
+        zoom = newZoom
+        let scale = fitScale * newZoom
+        let size = currentLayout.size
+        // Décalage qui ramène ce point sous l'ancre.
+        pan = CGPoint(x: anchor.x - before.x * scale - (bounds.width - size.width * scale) / 2,
+                      y: anchor.y - before.y * scale - (bounds.height - size.height * scale) / 2)
+        if newZoom <= 1.0001 { pan = .zero }
+        viewTransformChanged()
+    }
+
+    private func viewTransformChanged() {
+        updateGeometry()
+        if let id = editingID, let field = textField, let a = doc.annotation(id) {
+            styleTextField(field, for: a)
+            positionTextField()
+        }
+        needsDisplay = true
+    }
+
+    /// Pincement sur le pavé tactile.
+    override func magnify(with event: NSEvent) {
+        setZoom(zoom * (1 + event.magnification), anchor: convert(event.locationInWindow, from: nil))
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) {
+            // ⌘ ou ⌥ + défilement : zoom autour de la souris.
+            let step = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.01 : event.scrollingDeltaY * 0.1
+            setZoom(zoom * exp(step), anchor: convert(event.locationInWindow, from: nil))
+            return
+        }
+        guard isZoomed else {
+            super.scrollWheel(with: event)
+            return
+        }
+        // Image agrandie : le défilement la déplace.
+        let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
+        pan.x += event.scrollingDeltaX * factor
+        pan.y += event.scrollingDeltaY * factor
+        viewTransformChanged()
+    }
+
+    // Menu Présentation.
+    @objc func clicheZoomIn(_ sender: Any?) { setZoom(zoom * 1.5) }
+    @objc func clicheZoomOut(_ sender: Any?) { setZoom(zoom / 1.5) }
+    @objc func clicheZoomToFit(_ sender: Any?) { setZoom(1) }
+    @objc func clicheZoomActualSize(_ sender: Any?) {
+        updateGeometry()
+        setZoom(1 / doc.pixelScale / fitScale)
+    }
+
+    /// Pastille « 250 % » en bas à droite, affichée tant que l'image est agrandie. Un clic revient à l'image entière.
+    private var zoomBadgeRect: CGRect {
+        CGRect(x: bounds.maxX - 78, y: bounds.maxY - 36, width: 66, height: 24)
+    }
+
+    private func drawZoomBadge() {
+        guard isZoomed else { return }
+        let rect = zoomBadgeRect
+        NSColor.black.withAlphaComponent(0.62).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12).fill()
+        let text = "\(Int((displayScale * doc.pixelScale * 100).rounded())) %" as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.white
+        ]
+        let size = text.size(withAttributes: attributes)
+        text.draw(at: CGPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attributes)
     }
 
     /// Point de la vue → point de la capture (pixels).
@@ -146,22 +257,25 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                                 y: canvasOrigin.y,
                                 width: currentLayout.size.width * displayScale,
                                 height: currentLayout.size.height * displayScale)
+        // Partie de la composition qui se trouve dans la vue (toute la composition, sauf quand on a zoomé).
+        let visible = canvasRect.intersection(bounds)
+        guard !visible.isEmpty else { return }
         if doc.background == .transparent {
-            drawChecker(ctx, in: canvasRect)
+            drawChecker(ctx, in: canvasRect, visible: visible)
         }
 
         ctx.saveGState()
         ctx.clip(to: canvasRect)
         let backing = window?.backingScaleFactor ?? 2
-        let base = baseBitmap(canvasSize: canvasRect.size, backing: backing)
+        let base = baseBitmap(visible: visible, backing: backing)
         if let base {
             // Un pixel du cache = un pixel de l'écran : aucune remise à l'échelle.
             let size = CGSize(width: CGFloat(base.width) / backing, height: CGFloat(base.height) / backing)
-            Renderer.drawImage(base, in: CGRect(origin: canvasRect.origin, size: size), ctx: ctx)
+            Renderer.drawImage(base, in: CGRect(origin: visible.origin, size: size), ctx: ctx)
         }
         ctx.translateBy(x: canvasOrigin.x, y: canvasOrigin.y)
         ctx.scaleBy(x: displayScale, y: displayScale)
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = imageInterpolation(backing: backing)
         if base == nil {
             Renderer.drawBase(doc, layout: currentLayout, in: ctx)
         }
@@ -169,17 +283,26 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ctx.restoreGState()
 
         drawSelection(ctx)
+        drawZoomBadge()
+    }
+
+    /// Très agrandie, la capture montre ses pixels nets plutôt qu'un dégradé flou entre eux.
+    private func imageInterpolation(backing: CGFloat) -> CGInterpolationQuality {
+        displayScale * backing >= 4 ? .none : .high
     }
 
     /// Renvoie la partie fixe depuis le cache, ou la redessine si quelque chose a changé
-    /// (taille de la vue, image, recadrage, fond, marge, coins, ombre).
-    private func baseBitmap(canvasSize: CGSize, backing: CGFloat) -> CGImage? {
-        let pixelWidth = Int((canvasSize.width * backing).rounded(.up))
-        let pixelHeight = Int((canvasSize.height * backing).rounded(.up))
+    /// (taille de la vue, zoom, déplacement, image, recadrage, fond, marge, coins, ombre).
+    /// - Parameter visible: partie de la composition à rendre, dans le repère de la vue.
+    private func baseBitmap(visible: CGRect, backing: CGFloat) -> CGImage? {
+        let pixelWidth = Int((visible.width * backing).rounded(.up))
+        let pixelHeight = Int((visible.height * backing).rounded(.up))
         guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        let offset = CGPoint(x: visible.minX - canvasOrigin.x, y: visible.minY - canvasOrigin.y)
 
         if let cache = baseCache,
            cache.pixelWidth == pixelWidth, cache.pixelHeight == pixelHeight, cache.displayScale == displayScale,
+           cache.offset == offset,
            cache.layout.size == currentLayout.size, cache.layout.imageRect == currentLayout.imageRect,
            cache.image === doc.image, cache.backgroundImage === doc.backgroundImage,
            cache.background == doc.background,
@@ -197,32 +320,40 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // Même repère que la vue : origine en haut à gauche, y vers le bas.
         ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
         ctx.scaleBy(x: 1, y: -1)
-        ctx.scaleBy(x: displayScale * backing, y: displayScale * backing)
-        ctx.interpolationQuality = .high
+        ctx.scaleBy(x: backing, y: backing)
+        ctx.translateBy(x: -offset.x, y: -offset.y)
+        ctx.scaleBy(x: displayScale, y: displayScale)
+        ctx.interpolationQuality = imageInterpolation(backing: backing)
         Renderer.drawBase(doc, layout: currentLayout, in: ctx)
         guard let bitmap = ctx.makeImage() else {
             baseCache = nil
             return nil
         }
         baseCache = BaseCache(bitmap: bitmap, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
-                              displayScale: displayScale, layout: currentLayout, image: doc.image, background: doc.background,
+                              displayScale: displayScale, offset: offset,
+                              layout: currentLayout, image: doc.image, background: doc.background,
                               backgroundImage: doc.backgroundImage,
                               cornerRadius: doc.cornerRadius, shadow: doc.shadow)
         return bitmap
     }
 
-    private func drawChecker(_ ctx: CGContext, in rect: CGRect) {
+    /// Damier du fond transparent. Seules les cases de la partie visible sont dessinées, mais elles
+    /// restent calées sur le coin de la composition : le damier ne glisse pas quand on déplace l'image.
+    private func drawChecker(_ ctx: CGContext, in rect: CGRect, visible: CGRect) {
         ctx.saveGState()
-        ctx.clip(to: rect)
+        ctx.clip(to: visible)
         ctx.setFillColor(CGColor(gray: 0.94, alpha: 1))
-        ctx.fill(rect)
+        ctx.fill(visible)
         ctx.setFillColor(CGColor(gray: 0.82, alpha: 1))
         let cell: CGFloat = 8
-        var y = rect.minY
-        var row = 0
-        while y < rect.maxY {
-            var x = rect.minX + (row % 2 == 0 ? 0 : cell)
-            while x < rect.maxX {
+        var row = max(0, Int(((visible.minY - rect.minY) / cell).rounded(.down)))
+        var y = rect.minY + CGFloat(row) * cell
+        let firstColumn = max(0, Int(((visible.minX - rect.minX) / cell).rounded(.down)))
+        while y < visible.maxY {
+            var column = firstColumn
+            if (column + row) % 2 != 0 { column += 1 }
+            var x = rect.minX + CGFloat(column) * cell
+            while x < visible.maxX {
                 ctx.fill(CGRect(x: x, y: y, width: cell, height: cell))
                 x += cell * 2
             }
@@ -293,6 +424,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         window?.makeFirstResponder(self)
         updateGeometry()
         let vp = convert(event.locationInWindow, from: nil)
+        if isZoomed, zoomBadgeRect.contains(vp) {
+            setZoom(1)
+            return
+        }
         let p = imagePoint(vp)
         let tolerance = 6 / displayScale
 
@@ -486,11 +621,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
 
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
-        if modifiers.isEmpty,
-           let characters = event.charactersIgnoringModifiers?.lowercased(),
-           let tool = Tool.allCases.first(where: { $0.key == characters }) {
-            doc.tool = tool
-            return
+        if modifiers.isEmpty, let characters = event.charactersIgnoringModifiers?.lowercased() {
+            if let tool = Tool.allCases.first(where: { $0.key == characters }) {
+                doc.tool = tool
+                return
+            }
+            if characters == "k" {
+                doc.beginCropping()
+                return
+            }
         }
         super.keyDown(with: event)
     }

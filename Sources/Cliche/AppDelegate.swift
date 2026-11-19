@@ -697,6 +697,14 @@ enum MainMenu {
         add(editMenu, "Effacer toutes les annotations", #selector(EditorWindowController.clicheClearAnnotations(_:)), "")
         attach(editMenu, to: main, title: "Édition")
 
+        let viewMenu = NSMenu(title: "Présentation")
+        add(viewMenu, "Agrandir", #selector(CanvasView.clicheZoomIn(_:)), "+")
+        add(viewMenu, "Réduire", #selector(CanvasView.clicheZoomOut(_:)), "-")
+        viewMenu.addItem(.separator())
+        add(viewMenu, "Image entière", #selector(CanvasView.clicheZoomToFit(_:)), "0")
+        add(viewMenu, "Taille réelle", #selector(CanvasView.clicheZoomActualSize(_:)), "1")
+        attach(viewMenu, to: main, title: "Présentation")
+
         let windowMenu = NSMenu(title: "Fenêtre")
         add(windowMenu, "Placer dans le Dock", #selector(NSWindow.performMiniaturize(_:)), "m")
         attach(windowMenu, to: main, title: "Fenêtre")

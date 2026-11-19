@@ -143,8 +143,40 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// L'annotation utilise la couleur / taille / remplissage choisis.
-    var usesStyle: Bool { self != .select && !isRegion }
+    /// L'annotation utilise la couleur choisie.
+    var usesColor: Bool { self != .select && !isRegion }
+
+    /// L'annotation utilise la taille S / M / L / XL : épaisseur du trait, taille du texte,
+    /// ou force du flou et de la pixellisation.
+    var usesSize: Bool { self != .select && self != .focus }
+
+    /// « Remplir » a un effet : fond translucide d'une forme, bulle colorée d'un texte.
+    var usesFill: Bool {
+        switch self {
+        case .rectangle, .roundedRect, .ellipse, .text: return true
+        default: return false
+        }
+    }
+
+    /// Ce que règlent les tailles S / M / L / XL pour cet outil.
+    var sizeHelp: String {
+        switch self {
+        case .text: return "Taille du texte"
+        case .blur: return "Force du flou"
+        case .pixelate: return "Taille des carreaux"
+        case .step: return "Taille de la pastille"
+        default: return "Épaisseur du trait"
+        }
+    }
+
+    /// Aide affichée dans la barre du haut quand l'outil n'a aucun réglage.
+    var hint: String? {
+        switch self {
+        case .select: return "Clique sur une annotation pour la déplacer ou changer son style."
+        case .focus: return "Trace la zone à garder en lumière : le reste de la capture est assombri."
+        default: return nil
+        }
+    }
 }
 
 // MARK: - Annotation
@@ -178,6 +210,11 @@ enum Metrics {
     static func fontSize(_ level: Int) -> CGFloat { pick([16, 24, 36, 54], level) }
     static func stepDiameter(_ level: Int) -> CGFloat { pick([22, 30, 40, 56], level) }
     static func highlighterWidth(_ level: Int) -> CGFloat { pick([12, 18, 26, 36], level) }
+    /// Rayon du flou et côté des carreaux de la pixellisation, selon la force choisie.
+    static func blurRadius(_ level: Int) -> CGFloat { pick([8, 16, 28, 44], level) }
+    static func pixelSize(_ level: Int) -> CGFloat { pick([6, 12, 20, 32], level) }
+    /// Niveau ramené entre 0 (S) et 3 (XL).
+    static func level(_ value: Int) -> Int { max(0, min(3, value)) }
 }
 
 // MARK: - Fond & cadre

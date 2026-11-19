@@ -12,6 +12,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     /// Lecture dans l'éditeur, pour un enregistrement d'écran.
     private var player: RecordingPlayerController?
     private var keyMonitor: Any?
+    private var scrollMonitor: Any?
 
     init(document: EditorDocument) {
         self.doc = document
@@ -38,6 +39,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         if let state = document.recording {
             player = RecordingPlayerController(doc: document, state: state)
             installKeyMonitor(state: state)
+            installTimelineScrollMonitor(state: state)
         }
         let root = EditorView(doc: document,
                               onCopy: { [weak self] in self?.copyImage() },
@@ -85,6 +87,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         player?.stop()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        scrollMonitor = nil
         doc.saveRecordingEdit()
         onClose?(self)
     }
@@ -93,7 +97,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func installKeyMonitor(state: RecordingEditorState) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak state] event in
             guard let self, let state, let window = self.window, event.window === window,
-                  window.attachedSheet == nil, self.doc.exportProgress == nil,
+                  window.attachedSheet == nil, self.doc.exportProgress == nil, !self.doc.isCropping,
                   !(window.firstResponder is NSText),
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
             let step = event.modifierFlags.contains(.shift) ? 1.0 : 1.0 / 30
@@ -122,6 +126,38 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             default:
                 return event
             }
+            return nil
+        }
+    }
+
+    /// Au-dessus de la ligne de temps : pincer ou ⌘ + défilement l'agrandit, le défilement la fait défiler.
+    private func installTimelineScrollMonitor(state: RecordingEditorState) {
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self, weak state] event in
+            guard let self, let state, let window = self.window, event.window === window,
+                  window.attachedSheet == nil, self.doc.exportProgress == nil, !self.doc.isCropping else { return event }
+            // La ligne de temps occupe le bas de la fenêtre, à gauche du panneau de réglages.
+            let location = event.locationInWindow
+            let side: CGFloat = 14
+            let width = window.frame.width - EditorView.inspectorWidth - side * 2
+            guard width > 1, location.y >= 0, location.y <= EditorView.recordingTimelineHeight,
+                  location.x >= 0, location.x <= window.frame.width - EditorView.inspectorWidth else { return event }
+            // Instant sous la souris, en fraction de la largeur visible : c'est lui qui reste fixe quand on zoome.
+            let anchor = Double(min(max((location.x - side) / width, 0), 1))
+
+            if event.type == .magnify {
+                state.setTimelineZoom(state.timelineZoom * (1 + Double(event.magnification)), anchor: anchor)
+                return nil
+            }
+            if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) {
+                let step = Double(event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1)
+                state.setTimelineZoom(state.timelineZoom * exp(step), anchor: anchor)
+                return nil
+            }
+            guard state.timelineZoom > 1 else { return event }
+            // Geste horizontal du pavé tactile, ou molette (verticale) d'une souris.
+            let raw = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+            let points = Double(raw) * (event.hasPreciseScrollingDeltas ? 1 : 10)
+            state.setTimelineScroll(state.timelineScroll - points / (Double(width) * state.timelineZoom))
             return nil
         }
     }

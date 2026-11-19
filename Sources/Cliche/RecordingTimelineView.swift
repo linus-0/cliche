@@ -4,8 +4,9 @@ import SwiftUI
 // Ligne de temps du montage d'un enregistrement : barre de commandes, règle graduée,
 // piste des passages, piste des zooms et tête de lecture.
 //
-// Tout est placé en temps de SORTIE : x = temps de sortie × points par seconde, et toute
-// la vidéo montée tient dans la largeur disponible (pas de défilement).
+// Tout est placé en temps de SORTIE : x = temps de sortie × points par seconde. Par défaut toute
+// la vidéo montée tient dans la largeur disponible ; on peut agrandir la ligne de temps (pincement,
+// ⌘ + défilement, réglette) et la faire défiler pour travailler finement sur une longue vidéo.
 
 // MARK: - Formats d'affichage (virgule décimale)
 
@@ -163,20 +164,27 @@ enum TimelineMath {
 
 // MARK: - Échelle : temps de sortie ↔ points
 
-private struct TimelineScale {
-    /// Largeur disponible, en points.
+struct TimelineScale {
+    /// Largeur visible, en points.
     let width: CGFloat
-    /// Durée (temps de sortie) représentée par toute la largeur.
+    /// Durée (temps de sortie) de toute la ligne de temps.
     let duration: Double
+    /// 1 = toute la durée tient dans la largeur ; 4 = on en voit un quart.
+    var zoom = 1.0
+    /// Début de la partie visible, en fraction de la durée.
+    var scroll = 0.0
     /// Décalage du contenu, en secondes (pendant qu'on rogne le début d'un passage).
     var shift = 0.0
 
     var pointsPerSecond: Double {
-        duration > 0 && width > 0 ? Double(width) / duration : 0
+        duration > 0 && width > 0 ? Double(width) * max(zoom, 1) / duration : 0
     }
 
+    /// Premier instant visible, au bord gauche.
+    var visibleStart: Double { scroll * duration }
+
     func x(_ time: Double) -> CGFloat {
-        CGFloat((time + shift) * pointsPerSecond)
+        CGFloat((time + shift - visibleStart) * pointsPerSecond)
     }
 
     func length(_ seconds: Double) -> CGFloat {
@@ -185,7 +193,7 @@ private struct TimelineScale {
 
     func time(atX x: CGFloat) -> Double {
         let scale = pointsPerSecond
-        return scale > 0 ? Double(x) / scale - shift : 0
+        return scale > 0 ? Double(x) / scale - shift + visibleStart : 0
     }
 }
 
@@ -196,6 +204,8 @@ private enum TimelineMetrics {
     static let clipTrack: CGFloat = 42
     static let gap: CGFloat = 6
     static let zoomTrack: CGFloat = 32
+    /// Sous les pistes : la barre de défilement (visible quand la ligne de temps est agrandie) et un peu d'air.
+    static let scrollbar: CGFloat = 6
     static let bottom: CGFloat = 10
     static let side: CGFloat = 14
 
@@ -234,6 +244,8 @@ private struct BlockDrag {
 
 struct RecordingTimelineView: View {
     @ObservedObject var state: RecordingEditorState
+    /// Vignettes de la vidéo, dessinées dans la piste des passages (nil : piste unie).
+    private let filmstrip: Filmstrip?
 
     @State private var drag: BlockDrag?
     /// Durée de sortie au début d'un rognage : l'échelle reste figée tant qu'on tient le bord.
@@ -243,8 +255,9 @@ struct RecordingTimelineView: View {
 
     private static let space = "ligne-de-temps"
 
-    init(state: RecordingEditorState) {
+    init(state: RecordingEditorState, filmstrip: Filmstrip? = nil) {
         _state = ObservedObject(wrappedValue: state)
+        self.filmstrip = filmstrip
     }
 
     var body: some View {
@@ -341,6 +354,18 @@ struct RecordingTimelineView: View {
 
             Spacer(minLength: 8)
 
+            Slider(value: timelineZoomBinding, in: 0...1) {
+                Text("Agrandissement de la ligne de temps")
+            } minimumValueLabel: {
+                Image(systemName: "minus").font(.caption2)
+            } maximumValueLabel: {
+                Image(systemName: "plus").font(.caption2)
+            }
+            .labelsHidden()
+            .controlSize(.mini)
+            .frame(width: compact ? 84 : 110)
+            .help("Agrandir la ligne de temps pour travailler finement. Aussi : pincer, ou ⌘ + défilement, au-dessus des pistes.")
+
             Button {
                 focused = true
                 deleteSelection()
@@ -385,6 +410,22 @@ struct RecordingTimelineView: View {
         .fixedSize()
         .disabled(clip == nil)
         .help(clip == nil ? "Sélectionne un passage pour changer sa vitesse" : "Vitesse du passage sélectionné")
+    }
+
+    /// La réglette va de « tout voir » à l'agrandissement maximal, sur une échelle logarithmique :
+    /// chaque cran double ce qu'on voit.
+    private var timelineZoomBinding: Binding<Double> {
+        let top = log2(RecordingEditorState.maximumTimelineZoom)
+        return Binding(
+            get: { log2(max(state.timelineZoom, 1)) / top },
+            set: { value in
+                // On zoome autour de la tête de lecture si elle est visible, sinon autour du milieu.
+                let visible = state.timelineVisibleFraction
+                let position = state.outputDuration > 0 ? state.currentTime / state.outputDuration : 0
+                let anchor = (position - state.timelineScroll) / visible
+                state.setTimelineZoom(pow(2, value * top), anchor: (0...1).contains(anchor) ? anchor : 0.5)
+            }
+        )
     }
 
     // MARK: Ce que les commandes peuvent faire
@@ -459,7 +500,8 @@ struct RecordingTimelineView: View {
     private var tracks: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let scale = TimelineScale(width: width, duration: displayDuration, shift: contentShift)
+            let scale = TimelineScale(width: width, duration: displayDuration, zoom: state.timelineZoom,
+                                      scroll: state.timelineScroll, shift: contentShift)
             let timeline = state.timeline
             let zooms = zoomPlacements(timeline)
             ZStack(alignment: .topLeading) {
@@ -474,6 +516,12 @@ struct RecordingTimelineView: View {
 
                 trackBackground(width: width, height: TimelineMetrics.clipTrack)
                     .offset(y: TimelineMetrics.clipY)
+                if let filmstrip {
+                    FilmstripTrack(filmstrip: filmstrip, timeline: timeline, scale: scale)
+                        .frame(width: width, height: TimelineMetrics.clipTrack)
+                        .offset(y: TimelineMetrics.clipY)
+                        .allowsHitTesting(false)
+                }
                 clipBlocks(timeline, scale: scale)
                 ClickMarks(times: state.track.clicks.compactMap { timeline.outputTime(source: $0.t) }, scale: scale)
                     .frame(width: width, height: TimelineMetrics.clipTrack)
@@ -499,13 +547,47 @@ struct RecordingTimelineView: View {
                     .offset(x: scale.x(min(state.currentTime, state.outputDuration)) - PlayheadView.width / 2)
                     .allowsHitTesting(false)
             }
-            .frame(width: width, height: geo.size.height, alignment: .topLeading)
+            .frame(width: width, height: TimelineMetrics.tracks, alignment: .topLeading)
+            // Agrandie, la ligne de temps dépasse de chaque côté : on n'en montre que la partie visible.
+            .clipped()
             .coordinateSpace(name: Self.space)
+            .overlay(alignment: .bottomLeading) {
+                scrollbar(width: width)
+                    .offset(y: TimelineMetrics.scrollbar + 2)
+            }
         }
         .frame(height: TimelineMetrics.tracks)
         .padding(.horizontal, TimelineMetrics.side)
         .padding(.top, TimelineMetrics.top)
         .padding(.bottom, TimelineMetrics.bottom)
+    }
+
+    /// Barre de défilement, sous les pistes, quand la ligne de temps est agrandie.
+    private func scrollbar(width: CGFloat) -> some View {
+        let visible = state.timelineVisibleFraction
+        let thumb = max(28, width * CGFloat(visible))
+        // Position du pouce : 0 au début, (largeur − pouce) à la fin.
+        let progress = visible < 1 ? state.timelineScroll / (1 - visible) : 0
+        return ZStack(alignment: .leading) {
+            Capsule().fill(Color.primary.opacity(0.08))
+            Capsule().fill(Color.primary.opacity(0.32))
+                .frame(width: thumb)
+                .offset(x: (width - thumb) * CGFloat(progress))
+        }
+        .frame(width: width, height: TimelineMetrics.scrollbar)
+        .contentShape(Rectangle().inset(by: -3))
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in
+                    // Le pouce vient se centrer sous la souris.
+                    guard width > thumb else { return }
+                    let wanted = Double((value.location.x - thumb / 2) / (width - thumb))
+                    state.setTimelineScroll(min(max(wanted, 0), 1) * (1 - visible))
+                }
+        )
+        .opacity(state.timelineZoom > 1 ? 1 : 0)
+        .allowsHitTesting(state.timelineZoom > 1)
+        .help("Faire défiler la ligne de temps")
     }
 
     private func trackBackground(width: CGFloat, height: CGFloat) -> some View {
@@ -590,7 +672,9 @@ struct RecordingTimelineView: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
             .onChanged { value in
                 focused = true
-                state.seek(toOutput: scale.time(atX: value.location.x))
+                // La souris peut sortir des pistes : la tête de lecture reste dans la partie visible.
+                let x = min(max(value.location.x, 0), scale.width)
+                state.seek(toOutput: scale.time(atX: x))
             }
     }
 
@@ -779,12 +863,16 @@ private struct ClipBlockView: View {
         .clipped()
     }
 
+    /// Sur une pastille : lisible aussi par-dessus les vignettes de la vidéo.
     private var durationText: some View {
         Text(RecordingUIFormat.duration(clip.outputDuration))
             .font(.caption)
             .monospacedDigit()
             .lineLimit(1)
             .fixedSize()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(.regularMaterial, in: Capsule())
     }
 
     private var speedBadge: some View {
@@ -808,13 +896,13 @@ private struct ClipBlockView: View {
                     durationText
                     speedBadge
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 6)
                 speedBadge.padding(.horizontal, 3)
                 Color.clear.frame(width: 0, height: 0)
             }
         } else {
             ViewThatFits(in: .horizontal) {
-                durationText.padding(.horizontal, 10)
+                durationText.padding(.horizontal, 6)
                 Color.clear.frame(width: 0, height: 0)
             }
         }
@@ -873,10 +961,12 @@ private struct TimelineRuler: View {
             guard pointsPerSecond > 0, size.width > 0 else { return }
             let step = TimelineMath.rulerStep(pointsPerSecond: pointsPerSecond)
             let minor = step.major / Double(step.divisions)
-            // On gradue le temps visible, de 0 jusqu'au bord droit.
-            let visibleEnd = scale.time(atX: size.width)
-            let count = min(max(Int((visibleEnd / minor + 0.0001).rounded(.down)), 0), 4000)
-            for index in 0...count {
+            // On gradue le temps visible, du bord gauche au bord droit.
+            let visibleStart = max(0, scale.time(atX: 0))
+            let visibleEnd = max(visibleStart, scale.time(atX: size.width))
+            let first = max(Int((visibleStart / minor).rounded(.down)), 0)
+            let last = min(max(Int((visibleEnd / minor + 0.0001).rounded(.down)), first), first + 4000)
+            for index in first...last {
                 let time = Double(index) * minor
                 let x = scale.x(time).rounded() + 0.5
                 guard x >= 0, x <= size.width + 0.5 else { continue }
@@ -886,7 +976,7 @@ private struct TimelineRuler: View {
                 tick.addLine(to: CGPoint(x: x, y: size.height - 1))
                 context.stroke(tick, with: .color(Color.secondary.opacity(isMajor ? 0.8 : 0.45)), lineWidth: 1)
                 // Pas de libellé coupé par le bord droit.
-                if isMajor, x + 40 <= size.width || index == 0 {
+                if isMajor, x + 40 <= size.width || index == first {
                     let label = Text(TimelineMath.rulerLabel(time, step: step.major))
                         .font(.system(size: 9.5))
                         .monospacedDigit()
@@ -895,6 +985,46 @@ private struct TimelineRuler: View {
                 }
             }
         }
+    }
+}
+
+/// Vignettes de la vidéo sous les passages. Une seule surface de la largeur visible : on ne dessine
+/// que ce qui se voit, même quand la ligne de temps est très agrandie.
+private struct FilmstripTrack: View {
+    @ObservedObject var filmstrip: Filmstrip
+    let timeline: ClipTimeline
+    let scale: TimelineScale
+
+    var body: some View {
+        Canvas { context, size in
+            let frames = filmstrip.frames
+            guard let sample = frames.compactMap({ $0 }).first, sample.height > 0 else { return }
+            let tile = max(8, size.height * CGFloat(sample.width) / CGFloat(sample.height))
+            for (index, clip) in timeline.clips.enumerated() {
+                let start = scale.x(timeline.outputStarts[index])
+                let length = scale.length(clip.outputDuration)
+                let left = max(start, 0)
+                let right = min(start + length, size.width)
+                guard right - left > 1, length > 0 else { continue }
+                // Mêmes coins arrondis que le bloc du passage, posé par-dessus.
+                var layer = context
+                layer.clip(to: Path(roundedRect: CGRect(x: start + 0.5, y: 0, width: max(1, length - 1), height: size.height),
+                                    cornerRadius: 6, style: .continuous))
+                // Les vignettes sont calées sur le début du passage : elles ne glissent pas quand on défile.
+                var number = Int(((left - start) / tile).rounded(.down))
+                while start + CGFloat(number) * tile < right {
+                    let x = start + CGFloat(number) * tile
+                    let fraction = Double((x + tile / 2 - start) / length)
+                    let time = clip.start + min(max(fraction, 0), 1) * (clip.end - clip.start)
+                    let frame = Filmstrip.index(for: time, duration: filmstrip.duration, count: frames.count)
+                    if let image = frames[frame] {
+                        layer.draw(Image(decorative: image, scale: 1), in: CGRect(x: x, y: 0, width: tile, height: size.height))
+                    }
+                    number += 1
+                }
+            }
+        }
+        .opacity(0.9)
     }
 }
 

@@ -16,10 +16,9 @@ struct VideoRenderPlan {
     let underlay: CIImage
     let overlay: CIImage
     let roundMask: CIImage
-    let blurMask: CIImage?
-    let pixelMask: CIImage?
-    let blurRadius: CGFloat
-    let pixelSize: CGFloat
+    /// Zones floutées et pixellisées, regroupées par force : un masque et un rayon (ou un côté de carreau) chacune.
+    let blurs: [(mask: CIImage, radius: CGFloat)]
+    let pixels: [(mask: CIImage, size: CGFloat)]
     let orientation: CGImagePropertyOrientation?
     let orientedSize: CGSize
     /// Zooms et curseur d'un enregistrement d'écran (nil pour une vidéo importée).
@@ -55,11 +54,7 @@ struct VideoRenderPlan {
 
         guard let underlay = layer({ Renderer.drawVideoUnderlay(doc, layout: layout, in: $0) }),
               let overlay = layer({ Renderer.drawVideoOverlay(doc, layout: layout, in: $0) }),
-              let roundMask = layer({ Renderer.drawMask(doc, layout: layout, in: $0, kinds: nil) }) else { return nil }
-        let hasBlur = doc.annotations.contains { $0.kind == .blur }
-        let hasPixel = doc.annotations.contains { $0.kind == .pixelate }
-        let blurMask = hasBlur ? layer({ Renderer.drawMask(doc, layout: layout, in: $0, kinds: Set([Tool.blur])) }) : nil
-        let pixelMask = hasPixel ? layer({ Renderer.drawMask(doc, layout: layout, in: $0, kinds: Set([Tool.pixelate])) }) : nil
+              let roundMask = layer({ Renderer.drawMask(doc, layout: layout, in: $0) }) else { return nil }
 
         let r = layout.imageRect
         let rectCI = CGRect(x: r.minX * sx,
@@ -68,6 +63,19 @@ struct VideoRenderPlan {
                             height: r.height * sy)
         let crop = doc.cropRect
         let frameScale = rectCI.width / max(crop.width, 1)
+
+        /// Un masque par force utilisée (S, M, L, XL) pour les zones de ce genre.
+        func regionMasks(_ kind: Tool) -> [(level: Int, mask: CIImage)] {
+            let levels = Set(doc.annotations.filter { $0.kind == kind }.map { Metrics.level($0.size) }).sorted()
+            return levels.compactMap { level in
+                layer({ Renderer.drawMask(doc, layout: layout, in: $0) { $0.kind == kind && Metrics.level($0.size) == level } })
+                    .map { (level, $0) }
+            }
+        }
+        let blurs = regionMasks(.blur).map { (mask: $0.mask, radius: Metrics.blurRadius($0.level) * doc.pixelScale * frameScale) }
+        let pixels = regionMasks(.pixelate).map {
+            (mask: $0.mask, size: max(2, Metrics.pixelSize($0.level) * doc.pixelScale * frameScale))
+        }
         var motion: RecordingMotion?
         if let state = doc.recording, let info = doc.recordingInfo {
             motion = RecordingMotion.make(edit: state.edit, track: state.track, duration: state.duration, info: info,
@@ -80,10 +88,8 @@ struct VideoRenderPlan {
                                underlay: underlay,
                                overlay: overlay,
                                roundMask: roundMask,
-                               blurMask: blurMask,
-                               pixelMask: pixelMask,
-                               blurRadius: 16 * doc.pixelScale * frameScale,
-                               pixelSize: max(2, 12 * doc.pixelScale * frameScale),
+                               blurs: blurs,
+                               pixels: pixels,
                                orientation: video.orientation,
                                orientedSize: video.orientedSize,
                                motion: motion)
@@ -125,21 +131,24 @@ struct VideoRenderPlan {
                                     pointSize: motion.pointScale * imageRectCI.width / region.width)
         }
 
-        if let blurMask {
-            let blurred = frame.clampedToExtent().applyingGaussianBlur(sigma: blurRadius).cropped(to: imageRectCI)
+        // Les zones masquées partent toutes de l'image d'origine : deux zones qui se recouvrent
+        // ne se floutent pas l'une l'autre.
+        let original = frame
+        for blur in blurs {
+            let blurred = original.clampedToExtent().applyingGaussianBlur(sigma: blur.radius).cropped(to: imageRectCI)
             frame = blurred.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: frame,
-                kCIInputMaskImageKey: blurMask
+                kCIInputMaskImageKey: blur.mask
             ]).cropped(to: imageRectCI)
         }
-        if let pixelMask {
-            let pixelated = frame.clampedToExtent().applyingFilter("CIPixellate", parameters: [
-                kCIInputScaleKey: pixelSize,
+        for pixel in pixels {
+            let pixelated = original.clampedToExtent().applyingFilter("CIPixellate", parameters: [
+                kCIInputScaleKey: pixel.size,
                 kCIInputCenterKey: CIVector(x: imageRectCI.minX, y: imageRectCI.maxY)
             ]).cropped(to: imageRectCI)
             frame = pixelated.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: frame,
-                kCIInputMaskImageKey: pixelMask
+                kCIInputMaskImageKey: pixel.mask
             ]).cropped(to: imageRectCI)
         }
 
