@@ -127,9 +127,9 @@ final class VideoSource {
     }
 }
 
+/// « 0:03,5 » : minutes, secondes et dixièmes, avec une virgule décimale.
 func formatTime(_ seconds: Double) -> String {
-    let total = max(0, seconds)
-    let minutes = Int(total) / 60
-    let secs = total - Double(minutes * 60)
-    return String(format: "%d:%04.1f", minutes, secs)
+    // Arrondi au dixième d'abord : 59,96 s s'écrit « 1:00,0 » et non « 0:60,0 ».
+    let tenths = Int((max(0, seconds.isFinite ? seconds : 0) * 10).rounded())
+    return String(format: "%d:%02d,%d", tenths / 600, (tenths % 600) / 10, tenths % 10)
 }

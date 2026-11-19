@@ -49,15 +49,29 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         hosting.sizingOptions = []
         window.contentView = hosting
         window.setContentSize(Self.idealContentSize(for: document))
-        window.center()
+        if let screen = Self.targetScreen {
+            // Un peu au-dessus du milieu de l'écran, comme le fait `center()`.
+            let visible = screen.visibleFrame
+            let frame = window.frame
+            window.setFrameOrigin(NSPoint(x: (visible.midX - frame.width / 2).rounded(),
+                                          y: (visible.minY + (visible.height - frame.height) * 0.6).rounded()))
+        } else {
+            window.center()
+        }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Écran où ouvrir l'éditeur : celui où se trouve la souris, donc celui où la capture vient d'être faite.
+    private static var targetScreen: NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+    }
+
     private static func idealContentSize(for doc: EditorDocument) -> NSSize {
-        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        let screen = targetScreen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let layout = doc.layout()
         let width = layout.size.width / doc.pixelScale + 54 + 268 + 64
         let bar: CGFloat = doc.recording != nil ? EditorView.recordingTimelineHeight : (doc.video == nil ? 0 : 60)
@@ -123,17 +137,22 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     @objc func clicheUndo(_ sender: Any?) {
-        if let recording = doc.recording { recording.undo() } else { doc.undo() }
+        doc.undo()
     }
 
     @objc func clicheRedo(_ sender: Any?) {
-        if let recording = doc.recording { recording.redo() } else { doc.redo() }
+        doc.redo()
+    }
+
+    @objc func clicheClearAnnotations(_ sender: Any?) {
+        doc.clearAll()
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(clicheUndo(_:)): return doc.recording?.canUndo ?? doc.canUndo
-        case #selector(clicheRedo(_:)): return doc.recording?.canRedo ?? doc.canRedo
+        case #selector(clicheUndo(_:)): return doc.canUndo
+        case #selector(clicheRedo(_:)): return doc.canRedo
+        case #selector(clicheClearAnnotations(_:)): return !doc.annotations.isEmpty
         default: return true
         }
     }
@@ -173,7 +192,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     func saveAs() {
         guard let window, doc.exportProgress == nil else { return }
         let isVideo = doc.video != nil
-        let choices = isVideo ? ExportChoice.video : ExportChoice.image
+        var choices = isVideo ? ExportChoice.video : ExportChoice.image
+        if isVideo, exportDuration > GIFExporter.maximumDuration {
+            for index in choices.indices where choices[index].type == .gif {
+                choices[index].unavailable = "vidéo de plus de \(Int(GIFExporter.maximumDuration)) secondes"
+            }
+        }
         let panel = NSSavePanel()
         let accessory = FormatAccessory(panel: panel,
                                         choices: choices,
@@ -188,7 +212,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             let chosen = accessory.choice // garde l'accessoire en vie jusqu'ici
             guard response == .OK, let url = panel.url, let self else { return }
             if isVideo, chosen.type == .gif {
-                self.exportGIF(to: url)
+                self.confirmLongGIF { self.exportGIF(to: url) }
             } else if isVideo {
                 self.exportVideo(to: url, codec: chosen.codec ?? .h264) { error in
                     if let error {
@@ -233,6 +257,36 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         cancelCurrentExport = session.map { session in { session.cancelExport() } }
     }
 
+    /// Durée de la vidéo qui serait exportée, en secondes.
+    private var exportDuration: Double {
+        doc.recording?.outputDuration ?? max(0, doc.trimEnd - doc.trimStart)
+    }
+
+    /// Un GIF long pèse très lourd : au-delà de 30 secondes, on demande confirmation.
+    private func confirmLongGIF(_ proceed: @escaping () -> Void) {
+        let duration = exportDuration
+        guard duration > GIFExporter.comfortableDuration, let window else {
+            proceed()
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Ce GIF sera très lourd"
+        alert.informativeText = """
+        La vidéo dure \(formatTime(duration)), soit \(Int(duration * GIFExporter.framesPerSecond)) images. \
+        Un GIF aussi long peut peser plusieurs dizaines de Mo. Pour une vidéo de cette durée, le MP4 est \
+        beaucoup plus léger et de meilleure qualité.
+        """
+        alert.addButton(withTitle: "Exporter quand même")
+        alert.addButton(withTitle: "Annuler")
+        // Différé : le panneau d'enregistrement est encore en train de se refermer.
+        DispatchQueue.main.async {
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn { proceed() }
+            }
+        }
+    }
+
     private func exportGIF(to url: URL) {
         guard doc.exportProgress == nil else { return }
         player?.stop()
@@ -258,7 +312,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
     private func reportExportFailure(_ error: Error) {
         if case VideoError.cancelled = error {
-            doc.showToast("Export annulé")
+            doc.showToast("Export annulé", kind: .info)
         } else {
             showError(error)
         }
@@ -317,6 +371,8 @@ struct ExportChoice {
     let type: UTType
     let fileExtension: String
     let codec: VideoCodec?
+    /// Raison pour laquelle ce format ne peut pas être choisi cette fois-ci (nil : il est disponible).
+    var unavailable: String?
 
     static let image = [
         ExportChoice(title: "PNG — qualité maximale, transparence", type: .png, fileExtension: "png", codec: nil),
@@ -365,14 +421,23 @@ final class FormatAccessory: NSObject {
     }
 
     init(panel: NSSavePanel, choices: [ExportChoice], defaultsKey: String) {
-        let button = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 26), pullsDown: false)
-        button.addItems(withTitles: choices.map { $0.title })
+        let button = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26), pullsDown: false)
+        button.autoenablesItems = false
+        button.addItems(withTitles: choices.map { choice in
+            choice.unavailable.map { "\(choice.title) (indisponible : \($0))" } ?? choice.title
+        })
+        for (index, choice) in choices.enumerated() where choice.unavailable != nil {
+            button.item(at: index)?.isEnabled = false
+        }
+        // Le format choisi la dernière fois, sauf s'il est indisponible cette fois-ci.
         let stored = UserDefaults.standard.integer(forKey: defaultsKey)
-        button.selectItem(at: choices.indices.contains(stored) ? stored : 0)
+        let available = choices.indices.first { choices[$0].unavailable == nil } ?? 0
+        let usable = choices.indices.contains(stored) && choices[stored].unavailable == nil
+        button.selectItem(at: usable ? stored : available)
 
         let label = NSTextField(labelWithString: "Format :")
         label.sizeToFit()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 48))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 48))
         label.frame.origin = NSPoint(x: 24, y: 16)
         button.frame.origin = NSPoint(x: label.frame.maxX + 8, y: 11)
         container.addSubview(label)

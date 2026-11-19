@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var recordingOverlay: RecordingFrameOverlay?
     private var statusMenu: NSMenu?
     private weak var recentRecordingsItem: NSMenuItem?
+    /// Coin haut gauche du prochain éditeur ouvert en cascade.
+    private var cascadePoint = NSPoint.zero
     static let recordingCountdown = 3
 
     private enum Keys {
@@ -42,6 +44,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerHotKeys()
         setupStatusItem()
         DispatchQueue.main.async { self.showWelcomeIfNeeded() }
+        recoverInterruptedRecordings()
+    }
+
+    /// Quitter pendant un enregistrement : on termine d'abord le fichier, sinon la vidéo serait perdue.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let recorder else { return .terminateNow }
+        self.recorder = nil
+        recordingOverlay?.close()
+        recordingOverlay = nil
+        Task { @MainActor in
+            _ = try? await recorder.stop()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    /// Au lancement : retire les dossiers laissés vides par un enregistrement raté, puis remet en état
+    /// les enregistrements interrompus par un plantage ou une coupure de courant.
+    private func recoverInterruptedRecordings() {
+        Task { @MainActor in
+            RecordingStore.removeEmptyFolders()
+            let recovered = await RecordingRecovery.recoverInterrupted()
+            guard let folder = recovered.last else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            if recovered.count == 1 {
+                alert.messageText = "Un enregistrement interrompu a été récupéré"
+                alert.informativeText = """
+                Cliché s'était arrêté pendant « \(folder.lastPathComponent) ». La vidéo a été récupérée, \
+                aux toutes dernières secondes près.
+                """
+            } else {
+                alert.messageText = "\(recovered.count) enregistrements interrompus ont été récupérés"
+                alert.informativeText = """
+                Cliché s'était arrêté pendant ces enregistrements. Les vidéos ont été récupérées, aux toutes \
+                dernières secondes près. Tu les retrouves dans « Enregistrements récents ».
+                """
+            }
+            alert.addButton(withTitle: recovered.count == 1 ? "Ouvrir" : "Ouvrir le dernier")
+            alert.addButton(withTitle: "Plus tard")
+            if alert.runModal() == .alertFirstButtonReturn {
+                self.openRecording(folder: folder)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -372,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let result = try await recorder.stop()
                 self.openRecording(folder: result.folder)
             } catch {
+                RecordingStore.removeIfEmpty(recorder.folder)
                 self.showMessage("L'enregistrement n'a pas pu être terminé", detail: error.localizedDescription)
             }
         }
@@ -437,6 +484,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { self?.editorDidClose(closed) }
         }
         editors.append(controller)
+        if let window = controller.window {
+            // Le premier éditeur est centré ; les suivants s'ouvrent en cascade, sans recouvrir
+            // exactement le précédent.
+            cascadePoint = window.cascadeTopLeft(from: editors.count > 1 ? cascadePoint : .zero)
+        }
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }
@@ -448,6 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func editorDidClose(_ controller: EditorWindowController) {
         editors.removeAll { $0 === controller }
         if editors.isEmpty {
+            cascadePoint = .zero
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -640,6 +693,8 @@ enum MainMenu {
         add(editMenu, "Copier", #selector(NSText.copy(_:)), "c")
         add(editMenu, "Coller", #selector(NSText.paste(_:)), "v")
         add(editMenu, "Tout sélectionner", #selector(NSText.selectAll(_:)), "a")
+        editMenu.addItem(.separator())
+        add(editMenu, "Effacer toutes les annotations", #selector(EditorWindowController.clicheClearAnnotations(_:)), "")
         attach(editMenu, to: main, title: "Édition")
 
         let windowMenu = NSMenu(title: "Fenêtre")

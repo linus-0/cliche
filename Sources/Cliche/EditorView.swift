@@ -25,7 +25,7 @@ struct EditorView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            ToastView(text: doc.toast)
+            ToastView(message: doc.toast)
                 .padding(.bottom, doc.recording != nil ? Self.recordingTimelineHeight : (doc.video == nil ? 0 : 60))
         }
         .overlay {
@@ -114,7 +114,7 @@ extension EditorView {
     }
 }
 
-/// Barre du haut d'un enregistrement : durée du montage et export.
+/// Barre du haut d'un enregistrement : export. (La durée du montage est dans la ligne de temps.)
 struct RecordingTopBar: View {
     @ObservedObject var doc: EditorDocument
     @ObservedObject var state: RecordingEditorState
@@ -125,10 +125,6 @@ struct RecordingTopBar: View {
         HStack(spacing: 14) {
             Label("Enregistrement d'écran", systemImage: "record.circle")
                 .font(.callout.weight(.medium))
-            Text("Durée : \(formatTime(state.outputDuration))")
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button(action: onSave) { Label("Enregistrer…", systemImage: "square.and.arrow.down") }
                 .help("Enregistrer en MP4 ou en GIF (⌘S)")
@@ -244,11 +240,11 @@ struct CanvasRepresentable: NSViewRepresentable {
 }
 
 struct ToastView: View {
-    let text: String?
+    let message: ToastMessage?
 
     var body: some View {
-        if let text {
-            Label(text, systemImage: "checkmark.circle.fill")
+        if let message {
+            Label(message.text, systemImage: message.symbol)
                 .font(.callout.weight(.medium))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -386,6 +382,17 @@ struct ToolStrip: View {
                 }
             }
             Spacer()
+            Button {
+                doc.clearAll()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 36, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(doc.annotations.isEmpty)
+            .help("Effacer toutes les annotations (annulable avec ⌘Z)")
         }
         .padding(.vertical, 10)
         .frame(width: 54)
@@ -443,23 +450,23 @@ struct InspectorView: View {
         InspectorSection("Fond") {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                 BackgroundSwatch(background: .transparent, picture: nil, isOn: doc.background == .transparent) {
-                    doc.background = .transparent
+                    setBackground(.transparent)
                 }
                 ForEach(GradientPreset.all.indices, id: \.self) { index in
                     BackgroundSwatch(background: .gradient(index), picture: nil, isOn: doc.background == .gradient(index)) {
-                        doc.background = .gradient(index)
+                        setBackground(.gradient(index))
                     }
                 }
                 ForEach(RGBA.backgroundSolids.indices, id: \.self) { index in
                     BackgroundSwatch(background: .solid(RGBA.backgroundSolids[index]),
                                      picture: nil,
                                      isOn: doc.background == .solid(RGBA.backgroundSolids[index])) {
-                        doc.background = .solid(RGBA.backgroundSolids[index])
+                        setBackground(.solid(RGBA.backgroundSolids[index]))
                     }
                 }
                 if let picture = doc.backgroundImage {
                     BackgroundSwatch(background: .image, picture: picture, isOn: doc.background == .image) {
-                        doc.background = .image
+                        setBackground(.image)
                     }
                 }
             }
@@ -477,9 +484,9 @@ struct InspectorView: View {
 
     private var frameSection: some View {
         InspectorSection("Cadre") {
-            SliderRow(title: "Marge", value: $doc.padding, range: 0...200) { "\(Int($0)) pt" }
-            SliderRow(title: "Coins arrondis", value: $doc.cornerRadius, range: 0...48) { "\(Int($0)) pt" }
-            SliderRow(title: "Ombre", value: $doc.shadow, range: 0...1) { "\(Int(($0 * 100).rounded())) %" }
+            SliderRow(title: "Marge", value: styleBinding(\.padding, key: "marge"), range: 0...200) { "\(Int($0)) pt" }
+            SliderRow(title: "Coins arrondis", value: styleBinding(\.cornerRadius, key: "coins"), range: 0...48) { "\(Int($0)) pt" }
+            SliderRow(title: "Ombre", value: styleBinding(\.shadow, key: "ombre"), range: 0...1) { "\(Int(($0 * 100).rounded())) %" }
         }
     }
 
@@ -499,7 +506,7 @@ struct InspectorView: View {
             SliderRow(title: "Gauche", value: cropBinding(\.left), range: 0...max(1, w / 2)) { "\(Int($0)) px" }
             SliderRow(title: "Droite", value: cropBinding(\.right), range: 0...max(1, w / 2)) { "\(Int($0)) px" }
             if !doc.cropInsets.isZero {
-                Button("Annuler le recadrage") { doc.setCrop(.zero) }
+                Button("Retirer le recadrage") { doc.setCrop(.zero) }
                     .buttonStyle(.link)
                     .font(.callout)
             }
@@ -519,7 +526,7 @@ struct InspectorView: View {
 
     private var formatSection: some View {
         InspectorSection("Format") {
-            Picker("Format", selection: $doc.aspect) {
+            Picker("Format", selection: aspectBinding) {
                 ForEach(AspectPreset.allCases) { preset in
                     Text(preset.label).tag(preset)
                 }
@@ -533,14 +540,6 @@ struct InspectorView: View {
             Toggle("Fermer la fenêtre après la copie", isOn: $doc.closeAfterCopy)
                 .toggleStyle(.checkbox)
                 .font(.callout)
-            if doc.recording == nil {
-                Button(role: .destructive) {
-                    doc.clearAll()
-                } label: {
-                    Label("Effacer les annotations", systemImage: "trash")
-                }
-                .disabled(doc.annotations.isEmpty)
-            }
         }
     }
 
@@ -579,7 +578,27 @@ struct InspectorView: View {
                 if case .solid(let color) = doc.background { return color.cgColor }
                 return CGColor(gray: 1, alpha: 1)
             },
-            set: { doc.background = .solid(RGBA(cgColor: $0)) }
+            set: { setBackground(.solid(RGBA(cgColor: $0))) }
+        )
+    }
+
+    // Les réglages du cadre passent par `updateStyle` : ils sont annulables avec ⌘Z.
+
+    private func setBackground(_ background: Background) {
+        doc.updateStyle("fond") { $0.background = background }
+    }
+
+    private func styleBinding(_ keyPath: WritableKeyPath<FrameStyle, Double>, key: String) -> Binding<Double> {
+        Binding(
+            get: { doc.style[keyPath: keyPath] },
+            set: { value in doc.updateStyle(key) { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private var aspectBinding: Binding<AspectPreset> {
+        Binding(
+            get: { doc.aspect },
+            set: { value in doc.updateStyle("format") { $0.aspect = value } }
         )
     }
 
@@ -590,7 +609,7 @@ struct InspectorView: View {
         panel.message = "Choisis une image de fond"
         guard panel.runModal() == .OK, let url = panel.url, let loaded = ImageLoader.load(url: url) else { return }
         doc.backgroundImage = loaded.image
-        doc.background = .image
+        setBackground(.image)
     }
 }
 

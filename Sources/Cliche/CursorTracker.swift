@@ -38,9 +38,14 @@ final class CursorTracker {
     private var lastFingerprint: UInt64?
     private var shapeIDs: [UInt64: Int] = [:]
     private var currentShape: Int?
+    /// Copie des mesures écrite au fil de l'eau, pour survivre à un plantage.
+    private let journal: CursorJournal?
+    private var lastFlush = -Double.infinity
 
-    init(region: CGRect) {
+    /// `journalURL` : fichier où recopier les mesures au fil de l'enregistrement (nil = pas de journal).
+    init(region: CGRect, journalURL: URL? = nil) {
         self.region = region
+        self.journal = journalURL.flatMap { CursorJournal(url: $0) }
     }
 
     var isTracking: Bool { timer != nil }
@@ -91,6 +96,7 @@ final class CursorTracker {
         guard let timer else { return raw }
         // Un dernier relevé, pour que la piste aille jusqu'à l'instant de l'arrêt.
         recordPosition(at: Self.hostTime(), force: true)
+        journal?.flush()
         timer.invalidate()
         self.timer = nil
         monitors.forEach(NSEvent.removeMonitor)
@@ -107,6 +113,22 @@ final class CursorTracker {
             lastShapePoll = now
             recordShape(at: now)
         }
+        if now - lastFlush >= CursorJournal.flushInterval {
+            lastFlush = now
+            journal?.flush()
+        }
+    }
+
+    /// Instant (horloge hôte) de la première image de la vidéo : noté dans le journal, il permet
+    /// de recaler la piste si l'enregistrement est interrompu.
+    func noteFirstFrame(hostTime: Double) {
+        journal?.add(.firstFrame(hostTime))
+        journal?.flush()
+    }
+
+    private func append(_ sample: CursorSample) {
+        raw.samples.append(sample)
+        journal?.add(.sample(sample))
     }
 
     /// Position de la souris en coordonnées globales (origine en haut à gauche de l'écran principal).
@@ -125,14 +147,14 @@ final class CursorTracker {
     private func recordPosition(at now: Double, force: Bool = false) {
         let point = normalized(Self.globalMouseLocation())
         guard let last = raw.samples.last else {
-            raw.samples.append(CursorSample(t: now, x: point.x, y: point.y))
+            append(CursorSample(t: now, x: point.x, y: point.y))
             return
         }
         guard now > last.t else { return }
         if last.x == point.x && last.y == point.y {
             // Immobile : inutile d'empiler des points identiques.
             if force || now - last.t >= Self.stillInterval {
-                raw.samples.append(CursorSample(t: now, x: point.x, y: point.y))
+                append(CursorSample(t: now, x: point.x, y: point.y))
                 skippedTime = nil
             } else {
                 skippedTime = now
@@ -142,10 +164,10 @@ final class CursorTracker {
         // La souris repart : on note d'abord qu'elle n'avait pas bougé jusqu'au relevé précédent,
         // sinon l'interpolation la ferait glisser lentement pendant toute la pause.
         if let skipped = skippedTime, skipped > last.t {
-            raw.samples.append(CursorSample(t: skipped, x: last.x, y: last.y))
+            append(CursorSample(t: skipped, x: last.x, y: last.y))
         }
         skippedTime = nil
-        raw.samples.append(CursorSample(t: now, x: point.x, y: point.y))
+        append(CursorSample(t: now, x: point.x, y: point.y))
     }
 
     private func recordClick(_ event: NSEvent) {
@@ -162,7 +184,9 @@ final class CursorTracker {
         case .rightMouseDown: button = 1
         default: button = 2
         }
-        raw.clicks.append(CursorClick(t: time, x: point.x, y: point.y, button: button))
+        let click = CursorClick(t: time, x: point.x, y: point.y, button: button)
+        raw.clicks.append(click)
+        journal?.add(.click(click))
     }
 
     // MARK: - Forme du curseur
@@ -183,14 +207,18 @@ final class CursorTracker {
         } else {
             guard raw.shapes.count < Self.maximumShapes, let png = Self.png(from: bitmap) else { return }
             id = raw.shapes.count
-            raw.shapes.append(CursorShape(id: id, png: png,
-                                          width: Double(image.size.width), height: Double(image.size.height),
-                                          hotspotX: Double(hotSpot.x), hotspotY: Double(hotSpot.y)))
+            let shape = CursorShape(id: id, png: png,
+                                    width: Double(image.size.width), height: Double(image.size.height),
+                                    hotspotX: Double(hotSpot.x), hotspotY: Double(hotSpot.y))
+            raw.shapes.append(shape)
+            journal?.add(.shape(shape))
             shapeIDs[fingerprint] = id
         }
         if id != currentShape {
             currentShape = id
-            raw.shapeChanges.append(CursorShapeChange(t: now, shape: id))
+            let change = CursorShapeChange(t: now, shape: id)
+            raw.shapeChanges.append(change)
+            journal?.add(.shapeChange(change))
         }
     }
 

@@ -97,6 +97,30 @@ enum RecordingFiles {
     static let cursor = "cursor.json"
     static let info = "info.json"
     static let edit = "edit.json"
+    /// Témoin présent tant que l'enregistrement est en cours (voir `PendingRecording`).
+    static let pending = "en-cours.json"
+    /// Journal de la souris, écrit au fil de l'eau (voir `CursorJournal`).
+    static let journal = "souris-en-cours.jsonl"
+}
+
+/// Écrit au début d'un enregistrement, retiré à la fin. S'il est encore là au lancement de l'app,
+/// avec la vidéo mais sans `info.json`, c'est que l'enregistrement a été interrompu (plantage, coupure
+/// de courant) : ce qu'il contient permet de le récupérer.
+struct PendingRecording: Codable, Equatable {
+    /// Taille de la zone enregistrée, en points.
+    var pointWidth: Double
+    var pointHeight: Double
+    var fps: Int
+    var kind: String
+    var createdAt: Date
+}
+
+/// Une pause pendant l'enregistrement, en secondes sur l'horloge hôte. Ce qui s'y passe n'est pas enregistré.
+struct RecordingPause: Codable, Equatable {
+    var start: Double
+    var end: Double
+
+    var duration: Double { max(0, end - start) }
 }
 
 // MARK: - Ce qu'on enregistre
@@ -305,6 +329,15 @@ final class RecordingEditorState: ObservableObject {
     var onTogglePlay: (() -> Void)?
     var autoZoomProvider: ((ZoomSettings) -> [ZoomSegment])?
 
+    /// Annulation confiée au document qui possède ce montage : il annule alors ensemble le montage,
+    /// le cadre et le recadrage. Sans ces branchements, le montage gère sa propre pile.
+    struct UndoHooks {
+        var register: () -> Void
+        var undo: () -> Void
+        var redo: () -> Void
+    }
+    var undoHooks: UndoHooks?
+
     private var undoStack: [RecordingEdit] = [] {
         didSet { canUndo = !undoStack.isEmpty }
     }
@@ -341,12 +374,20 @@ final class RecordingEditorState: ObservableObject {
     // MARK: Annulation
 
     func registerUndo() {
+        if let undoHooks {
+            undoHooks.register()
+            return
+        }
         undoStack.append(edit)
         if undoStack.count > 100 { undoStack.removeFirst() }
         redoStack.removeAll()
     }
 
     func undo() {
+        if let undoHooks {
+            undoHooks.undo()
+            return
+        }
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(edit)
         edit = previous
@@ -354,10 +395,26 @@ final class RecordingEditorState: ObservableObject {
     }
 
     func redo() {
+        if let undoHooks {
+            undoHooks.redo()
+            return
+        }
         guard let next = redoStack.popLast() else { return }
         undoStack.append(edit)
         edit = next
         validateSelection()
+    }
+
+    /// Remet en place un montage antérieur (appelé par le document lors d'une annulation).
+    func restoreEdit(_ restored: RecordingEdit) {
+        edit = restored
+        validateSelection()
+    }
+
+    /// Tenu à jour par le document quand c'est lui qui gère l'annulation.
+    func setUndoAvailability(canUndo undoable: Bool, canRedo redoable: Bool) {
+        if canUndo != undoable { canUndo = undoable }
+        if canRedo != redoable { canRedo = redoable }
     }
 
     private func validateSelection() {

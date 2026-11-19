@@ -79,3 +79,102 @@ private func writeRecording(in folder: URL, track: CursorTrack?) throws {
     #expect(RecordingStore.recent(in: base).map(\.lastPathComponent) == [recording.lastPathComponent])
     #expect(RecordingStore.recent(in: base.appendingPathComponent("absent")).isEmpty)
 }
+
+// MARK: - Enregistrements ratés ou interrompus
+
+@Test func dossierSansVideoRetire() throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let manager = FileManager.default
+
+    // Dossier vide, ou avec les seuls restes d'un enregistrement raté : retiré.
+    let vide = try RecordingStore.newFolder(in: base, now: Date(timeIntervalSince1970: 1_800_000_000))
+    let restes = try RecordingStore.newFolder(in: base, now: Date(timeIntervalSince1970: 1_800_000_100))
+    try Data("{}".utf8).write(to: restes.appendingPathComponent(RecordingFiles.pending))
+    try Data().write(to: restes.appendingPathComponent(RecordingFiles.journal))
+    // Un vrai enregistrement, et un dossier où l'utilisateur a rangé autre chose : gardés.
+    let complet = try RecordingStore.newFolder(in: base, now: Date(timeIntervalSince1970: 1_800_000_200))
+    try writeRecording(in: complet, track: nil)
+    let perso = try RecordingStore.newFolder(in: base, now: Date(timeIntervalSince1970: 1_800_000_300))
+    try Data("notes".utf8).write(to: perso.appendingPathComponent("notes.txt"))
+    let ailleurs = base.appendingPathComponent("Mes exports", isDirectory: true)
+    try manager.createDirectory(at: ailleurs, withIntermediateDirectories: true)
+
+    RecordingStore.removeEmptyFolders(in: base)
+    #expect(!manager.fileExists(atPath: vide.path))
+    #expect(!manager.fileExists(atPath: restes.path))
+    #expect(manager.fileExists(atPath: complet.path))
+    #expect(manager.fileExists(atPath: perso.path))
+    #expect(manager.fileExists(atPath: ailleurs.path))
+}
+
+@Test func journalDeLaSourisRelu() throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let url = base.appendingPathComponent(RecordingFiles.journal)
+    let journal = try #require(CursorJournal(url: url))
+    let shape = CursorShape(id: 0, png: Data([1, 2, 3]), width: 17, height: 23, hotspotX: 4, hotspotY: 4)
+    journal.add(.shape(shape))
+    journal.add(.shapeChange(CursorShapeChange(t: 100, shape: 0)))
+    journal.add(.firstFrame(100.5))
+    journal.add(.sample(CursorSample(t: 100, x: 0.1, y: 0.2)))
+    journal.add(.click(CursorClick(t: 101, x: 0.3, y: 0.4, button: 1)))
+    journal.add(.pause(102))
+    journal.add(.resume(104))
+    journal.add(.sample(CursorSample(t: 105, x: 0.5, y: 0.6)))
+    journal.add(.pause(106))
+    journal.flush()
+    // Une dernière ligne coupée en plein milieu, comme après une coupure de courant.
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data("{\"sample\":{\"_0\":{\"t\":10".utf8))
+    try handle.close()
+
+    let contents = try #require(CursorJournal.read(url: url))
+    #expect(contents.shapes == [shape])
+    #expect(contents.shapeChanges == [CursorShapeChange(t: 100, shape: 0)])
+    #expect(contents.firstFrame == 100.5)
+    #expect(contents.samples.map(\.t) == [100, 105])
+    #expect(contents.clicks == [CursorClick(t: 101, x: 0.3, y: 0.4, button: 1)])
+    #expect(contents.pauses == [RecordingPause(start: 102, end: 104)])
+    #expect(contents.openPause == 106)
+}
+
+@Test func enregistrementInterrompuRecupere() async throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let folder = try RecordingStore.newFolder(in: base)
+    // Ce qu'un plantage laisse sur le disque : la vidéo, le témoin « en cours » et le journal de la souris.
+    try await makeMovie(at: folder.appendingPathComponent(RecordingFiles.video), width: 320, height: 200, frames: 45, fps: 30)
+    let created = Date(timeIntervalSince1970: 1_800_000_000)
+    RecordingStore.savePending(PendingRecording(pointWidth: 160, pointHeight: 100, fps: 30, kind: "area", createdAt: created),
+                               in: folder)
+    let journal = try #require(CursorJournal(url: folder.appendingPathComponent(RecordingFiles.journal)))
+    journal.add(.firstFrame(1000))
+    for step in 0...20 {
+        journal.add(.sample(CursorSample(t: 999.5 + Double(step) * 0.1, x: Double(step) / 20, y: 0.5)))
+    }
+    journal.add(.click(CursorClick(t: 1000.8, x: 0.65, y: 0.5)))
+    journal.add(.click(CursorClick(t: 1009, x: 0.9, y: 0.5))) // après la fin de la vidéo : écarté
+    journal.flush()
+
+    #expect(RecordingStore.interruptedFolders(in: base).map(\.lastPathComponent) == [folder.lastPathComponent])
+    #expect(!RecordingStore.isRecordingFolder(folder))
+    let recovered = await RecordingRecovery.recoverInterrupted(in: base)
+    #expect(recovered.map(\.lastPathComponent) == [folder.lastPathComponent])
+
+    let contents = try RecordingStore.load(folder: folder)
+    #expect(contents.info.pixelWidth == 320 && contents.info.pixelHeight == 200)
+    #expect(contents.info.scale == 2)
+    #expect(contents.info.kind == "area")
+    #expect(contents.info.createdAt == created)
+    #expect(abs(contents.info.duration - 1.5) < 0.1)
+    // La piste est recalée sur la première image : la mesure prise à 1000,0 s devient t = 0.
+    #expect(contents.track.samples.first?.t == 0)
+    #expect(abs((contents.track.samples.first?.x ?? 0) - 0.25) < 0.001)
+    #expect(contents.track.clicks.count == 1)
+    #expect(abs((contents.track.clicks.first?.t ?? 0) - 0.8) < 0.001)
+    // Plus de fichiers de travail : l'enregistrement n'est plus vu comme interrompu.
+    #expect(RecordingStore.interruptedFolders(in: base).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(RecordingFiles.journal).path))
+}

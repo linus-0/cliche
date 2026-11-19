@@ -41,7 +41,7 @@ enum RecordingUIFormat {
 
     /// « 0:03,5 » : minutes, secondes et dixièmes.
     static func time(_ seconds: Double) -> String {
-        formatTime(seconds.isFinite ? seconds : 0).replacingOccurrences(of: ".", with: ",")
+        formatTime(seconds)
     }
 
     /// Durée courte d'un passage : « 3,2 s » en dessous d'une minute, « 1:05,0 » au-delà.

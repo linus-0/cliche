@@ -75,7 +75,7 @@ struct RGBA: Equatable, Codable {
 
 // MARK: - Outils
 
-enum Tool: String, CaseIterable, Identifiable {
+enum Tool: String, CaseIterable, Identifiable, Codable {
     case select, rectangle, roundedRect, ellipse, arrow, text, focus, blur, pixelate, step, pen, highlighter
 
     var id: String { rawValue }
@@ -149,7 +149,7 @@ enum Tool: String, CaseIterable, Identifiable {
 
 // MARK: - Annotation
 
-struct Annotation: Identifiable, Equatable {
+struct Annotation: Identifiable, Equatable, Codable {
     var id = UUID()
     var kind: Tool
     /// Formes et zones : rectangle. Texte : seule l'origine (coin haut-gauche) compte.
@@ -212,6 +212,29 @@ enum Background: Equatable {
     }
 }
 
+/// Enregistré sous la même forme que dans les réglages : « gradient:3 », « solid:#1C1C1E »…
+extension Background: Codable {
+    init(from decoder: Decoder) throws {
+        self.init(storage: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(storageString)
+    }
+}
+
+/// Réglages du cadre autour de la capture.
+struct FrameStyle: Equatable, Codable {
+    var background: Background = .gradient(0)
+    /// Marge autour de la capture, en points.
+    var padding: Double = 64
+    var cornerRadius: Double = 12
+    /// Force de l'ombre, de 0 à 1.
+    var shadow: Double = 0.5
+    var aspect: AspectPreset = .auto
+}
+
 struct GradientPreset {
     let name: String
     let colors: [RGBA]
@@ -232,7 +255,7 @@ struct GradientPreset {
     ]
 }
 
-enum AspectPreset: String, CaseIterable, Identifiable {
+enum AspectPreset: String, CaseIterable, Identifiable, Codable {
     case auto, wide, classic, square, photo, portrait
 
     var id: String { rawValue }

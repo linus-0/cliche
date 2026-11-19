@@ -36,19 +36,27 @@ jobs:
       - name: Compilation
         run: |
           set -o pipefail
-          if ! swift build --build-tests 2>&1 | tee build.log; then
+          if ! swift build --build-tests 2>&1 | tee build.log | grep -E "error|warning: unre|Compiling|Build complete" | tail -n 400; then
             echo "=== ERREURS DE COMPILATION ==="
-            grep -E "error:" build.log | sort -u | head -150
+            grep -E "error:" build.log | sort -u | head -120
             exit 1
           fi
-          echo "=== AVERTISSEMENTS ==="
-          grep -E "warning:" build.log | grep -v "\.build/" | sort -u | head -60 || true
+          if grep -qE "error:" build.log; then
+            echo "=== ERREURS DE COMPILATION ==="
+            grep -E "error:" build.log | sort -u | head -120
+            exit 1
+          fi
+          echo "=== AVERTISSEMENTS (hors dépendances) ==="
+          grep -E "warning:" build.log | grep -v "\.build/" | sed -E 's#^.*/Sources/#Sources/#; s#^.*/Tests/#Tests/#' | sort -u | head -50 || true
 
       - name: Tests
         run: |
           set -o pipefail
-          if ! ./test.sh 2>&1 | tee test.log; then
+          if ! ./test.sh > test.log 2>&1; then
             echo "=== TESTS EN ÉCHEC ==="
-            grep -E "error:|failed|recorded an issue" test.log | sort -u | head -150
+            grep -E "error:|✘|recorded an issue|failed|Fatal|crashed" test.log | sed -E 's#^.*/Tests/#Tests/#' | sort -u | head -100
+            echo "=== FIN DU JOURNAL ==="
+            tail -n 15 test.log
             exit 1
           fi
+          tail -n 3 test.log

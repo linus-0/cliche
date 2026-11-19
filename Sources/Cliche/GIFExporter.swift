@@ -7,6 +7,11 @@ import UniformTypeIdentifiers
 final class GIFExporter {
     static let maxSize: (CGFloat, CGFloat) = (1000, 1000)
     static let framesPerSecond = 15.0
+    /// Au-delà, on prévient : le fichier devient très lourd.
+    static let comfortableDuration = 30.0
+    /// Au-delà, on refuse : toutes les images d'un GIF doivent tenir en mémoire avant l'écriture
+    /// du fichier, et une longue vidéo saturerait le Mac.
+    static let maximumDuration = 90.0
 
     private let generator: AVAssetImageGenerator
     private var cancelled = false
@@ -30,6 +35,9 @@ final class GIFExporter {
         do {
             let (composition, videoComposition) = try VideoRenderer.makeComposition(doc, maxSize: maxSize)
             let duration = composition.duration.seconds
+            guard duration <= maximumDuration + 0.5 else {
+                throw VideoError.exportFailed("la vidéo dépasse \(Int(maximumDuration)) secondes, c'est trop long pour un GIF")
+            }
             let count = max(1, Int((duration * framesPerSecond).rounded(.down)))
             let times = (0..<count).map {
                 NSValue(time: CMTime(seconds: Double($0) / framesPerSecond, preferredTimescale: 600))

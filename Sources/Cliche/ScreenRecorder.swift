@@ -55,7 +55,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     private let target: RecordingTarget
-    private let folder: URL
+    /// Dossier de l'enregistrement.
+    let folder: URL
     private let fps: Int
 
     /// Appelé sur le fil principal si le flux s'arrête tout seul (erreur système, écran débranché…).
@@ -115,6 +116,11 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let session = try await makeSession()
+            // Témoin « en cours » : s'il reste là après un plantage, l'enregistrement pourra être récupéré.
+            RecordingStore.savePending(PendingRecording(pointWidth: Double(session.pointSize.width),
+                                                        pointHeight: Double(session.pointSize.height),
+                                                        fps: fps, kind: target.kind, createdAt: session.createdAt),
+                                       in: folder)
             // La session est en place avant le démarrage du flux : la première image peut arriver tout de suite.
             lock.withLock { self.session = session }
             await session.tracker.start()
@@ -131,6 +137,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             }
         } catch {
             lock.withLock { phase = .idle }
+            RecordingStore.removeWorkFiles(in: folder)
             throw Self.userFacing(error)
         }
     }
@@ -193,7 +200,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
 
-        let tracker = await CursorTracker(region: target.regionRect)
+        let tracker = await CursorTracker(region: target.regionRect,
+                                          journalURL: folder.appendingPathComponent(RecordingFiles.journal))
         let writer = RecordingFrameWriter(url: folder.appendingPathComponent(RecordingFiles.video), fps: fps)
         // Sans fraction de seconde : la date relue dans info.json (ISO 8601) est exactement celle-ci.
         let createdAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
@@ -284,13 +292,12 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             let track = CursorTracker.track(from: raw, start: session.hostSeconds(fromStream: summary.firstTime),
                                             duration: duration)
 
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(track).write(to: folder.appendingPathComponent(RecordingFiles.cursor), options: .atomic)
-            try encoder.encode(info).write(to: folder.appendingPathComponent(RecordingFiles.info), options: .atomic)
+            try RecordingStore.write(info, track, in: folder)
+            RecordingStore.removeWorkFiles(in: folder)
             return RecordingResult(folder: folder, videoURL: writer.url, info: info, track: track)
         } catch {
             try? FileManager.default.removeItem(at: writer.url)
+            RecordingStore.removeWorkFiles(in: folder)
             throw error
         }
     }
@@ -350,7 +357,10 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         if Self.isComplete(sampleBuffer), let buffer = sampleBuffer.imageBuffer {
             let time = sampleBuffer.presentationTimeStamp
             if session.firstFrameDelay == nil {
-                session.firstFrameDelay = CursorTracker.hostTime() - session.hostSeconds(fromStream: time)
+                let firstFrame = session.hostSeconds(fromStream: time)
+                session.firstFrameDelay = CursorTracker.hostTime() - firstFrame
+                let tracker = session.tracker
+                Task { @MainActor in tracker.noteFirstFrame(hostTime: firstFrame) }
             }
             writer.append(buffer, at: time)
         }
@@ -539,6 +549,9 @@ final class RecordingFrameWriter: @unchecked Sendable {
     private var frames = 0
     private var isFinished = false
 
+    /// Durée d'un fragment du fichier, en secondes : c'est au plus ce qu'un plantage fait perdre.
+    static let fragmentInterval = 2.0
+
     init(url: URL, fps: Int) {
         self.url = url
         self.fps = max(fps, 1)
@@ -624,6 +637,9 @@ final class RecordingFrameWriter: @unchecked Sendable {
 
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Fichier écrit par fragments : si l'app plante ou si le courant est coupé, la vidéo reste
+        // lisible jusqu'au dernier fragment, au lieu d'être entièrement perdue.
+        writer.movieFragmentInterval = CMTime(seconds: Self.fragmentInterval, preferredTimescale: 600)
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw RecordingError.writerFailed("réglages vidéo refusés pour une image de \(width) × \(height) pixels.")
         }

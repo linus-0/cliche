@@ -77,16 +77,108 @@ private func document(width: Int = 400, height: Int = 300) -> EditorDocument {
     doc.setCrop(CropInsets(top: 20, left: 40, bottom: 0, right: 0))
     #expect(doc.annotations[0].rect.origin == CGPoint(x: 70, y: 80))
 
-    // Annuler le déplacement : la forme revient à sa place sur le contenu, dans le repère recadré.
+    // Première annulation : le recadrage. La forme retrouve sa place dans l'image entière.
     doc.undo()
-    #expect(doc.annotations[0].rect.origin == CGPoint(x: 60, y: 80))
+    #expect(doc.cropInsets == .zero)
+    #expect(doc.imageSize == CGSize(width: 400, height: 300))
+    #expect(doc.annotations[0].rect.origin == CGPoint(x: 110, y: 100))
+
+    // Deuxième annulation : le déplacement.
+    doc.undo()
+    #expect(doc.annotations[0].rect.origin == CGPoint(x: 100, y: 100))
+
+    // Tout rétablir : la forme est de nouveau collée au contenu, dans le repère recadré.
     doc.redo()
+    doc.redo()
+    #expect(doc.cropInsets.left == 40)
     #expect(doc.annotations[0].rect.origin == CGPoint(x: 70, y: 80))
 
     doc.undo()
     doc.undo()
+    doc.undo()
     #expect(doc.annotations.isEmpty)
-    #expect(doc.cropInsets.left == 40) // le recadrage ne fait pas partie de l'historique
+    #expect(doc.cropInsets == .zero)
+    #expect(!doc.canUndo)
+}
+
+@Test func annulerCouvreLeCadre() {
+    let doc = document()
+    doc.background = .gradient(2)
+    doc.updateStyle("marge") { $0.padding = 40 }
+    doc.updateStyle("fond") { $0.background = .solid(RGBA(hex: 0x112233)) }
+    #expect(doc.padding == 40)
+
+    doc.undo()
+    #expect(doc.background == .gradient(2))
+    #expect(doc.padding == 40)
+    doc.undo()
+    #expect(doc.padding == 10)
+    #expect(!doc.canUndo)
+    doc.redo()
+    doc.redo()
+    #expect(doc.padding == 40)
+    #expect(doc.background == .solid(RGBA(hex: 0x112233)))
+
+    // Un changement qui ne change rien ne crée pas d'annulation.
+    doc.undo()
+    doc.undo()
+    doc.updateStyle("marge") { $0.padding = 10 }
+    #expect(!doc.canUndo)
+}
+
+@Test func unCurseurGlisseNeFaitQuUneAnnulation() {
+    let doc = document()
+    // Trois valeurs du même réglage, coup sur coup : un seul geste.
+    for value in [20.0, 30.0, 40.0] {
+        doc.updateStyle("marge") { $0.padding = value }
+    }
+    #expect(doc.padding == 40)
+    doc.undo()
+    #expect(doc.padding == 10)
+    #expect(!doc.canUndo)
+
+    // Un autre réglage entre les deux : deux gestes distincts.
+    doc.shadow = 0.3
+    doc.updateStyle("marge") { $0.padding = 20 }
+    doc.updateStyle("ombre") { $0.shadow = 0.9 }
+    doc.updateStyle("marge") { $0.padding = 30 }
+    doc.undo()
+    #expect(doc.padding == 20 && doc.shadow == 0.9)
+    doc.undo()
+    doc.undo()
+    #expect(doc.padding == 10)
+}
+
+@Test func annulationCommuneAuMontageEtAuCadre() {
+    let state = RecordingEditorState(duration: 10, track: .empty)
+    let doc = EditorDocument(image: makeImage(width: 400, height: 300), pixelScale: 2, recording: state)
+    doc.padding = 10
+
+    #expect(state.splitClip(atOutput: 4))
+    doc.updateStyle("marge") { $0.padding = 50 }
+    #expect(state.canUndo && doc.canUndo)
+
+    // Annuler depuis la ligne de temps défait d'abord le dernier changement, ici la marge.
+    state.undo()
+    #expect(doc.padding == 10)
+    #expect(state.edit.clips.count == 2)
+    state.undo()
+    #expect(state.edit.clips.count == 1)
+    #expect(!state.canUndo && state.canRedo)
+
+    doc.redo()
+    doc.redo()
+    #expect(state.edit.clips.count == 2)
+    #expect(doc.padding == 50)
+}
+
+@Test func dureesEcritesAvecUneVirgule() {
+    #expect(formatTime(0) == "0:00,0")
+    #expect(formatTime(3.46) == "0:03,5")
+    #expect(formatTime(59.96) == "1:00,0")
+    #expect(formatTime(125.2) == "2:05,2")
+    #expect(formatTime(-4) == "0:00,0")
+    #expect(formatTime(.nan) == "0:00,0")
 }
 
 // MARK: - Modèle

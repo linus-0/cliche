@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// Marges à retirer de chaque côté, en pixels de l'image source.
-struct CropInsets: Equatable {
+struct CropInsets: Equatable, Codable {
     var top = 0
     var left = 0
     var bottom = 0

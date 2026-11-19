@@ -11,6 +11,39 @@ struct CanvasLayout {
     var imageRect: CGRect
 }
 
+/// Message bref affiché en bas de l'éditeur.
+struct ToastMessage: Equatable {
+    enum Kind {
+        /// Action réussie (copié, enregistré…).
+        case success
+        /// Simple information (rien à faire, export annulé…).
+        case info
+        case warning
+    }
+
+    var text: String
+    var kind: Kind = .success
+
+    var symbol: String {
+        switch kind {
+        case .success: return "checkmark.circle.fill"
+        case .info: return "info.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+/// Tout ce qu'une annulation doit pouvoir remettre en place.
+struct DocumentSnapshot: Equatable {
+    /// Dans le repère de l'image d'origine (avant recadrage) : un recadrage fait entre-temps
+    /// ne décale donc pas les annotations qu'on restaure.
+    var annotations: [Annotation]
+    var crop: CropInsets
+    var style: FrameStyle
+    /// Montage d'un enregistrement d'écran (nil pour une image ou une vidéo importée).
+    var edit: RecordingEdit?
+}
+
 /// État d'une fenêtre d'édition : la capture, ses annotations et le style du cadre.
 /// Toutes les coordonnées d'annotation sont en pixels de la capture, origine en haut à gauche.
 final class EditorDocument: ObservableObject {
@@ -82,7 +115,7 @@ final class EditorDocument: ObservableObject {
     @Published private(set) var filled: Bool
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
-    @Published var toast: String?
+    @Published var toast: ToastMessage?
 
     // Cadre
     @Published var background: Background {
@@ -109,12 +142,15 @@ final class EditorDocument: ObservableObject {
         didSet { UserDefaults.standard.set(closeAfterCopy, forKey: Keys.closeAfterCopy) }
     }
 
-    private var undoStack: [[Annotation]] = [] {
-        didSet { canUndo = !undoStack.isEmpty }
+    private var undoStack: [DocumentSnapshot] = [] {
+        didSet { undoAvailabilityChanged() }
     }
-    private var redoStack: [[Annotation]] = [] {
-        didSet { canRedo = !redoStack.isEmpty }
+    private var redoStack: [DocumentSnapshot] = [] {
+        didSet { undoAvailabilityChanged() }
     }
+    /// Réglage en cours de modification continue (curseur qu'on glisse) : voir `pushUndo(grouping:)`.
+    private var undoGroupKey: String?
+    private var undoGroupDate = Date.distantPast
     private var blurCache: CGImage?
     private var pixelCache: CGImage?
     private var toastToken = 0
@@ -167,6 +203,13 @@ final class EditorDocument: ObservableObject {
         self.aspect = AspectPreset(rawValue: defaults.string(forKey: Keys.aspect) ?? "") ?? .auto
         self.closeAfterCopy = defaults.bool(forKey: Keys.closeAfterCopy)
         self.tool = Tool(rawValue: defaults.string(forKey: Keys.tool) ?? "") ?? .rectangle
+
+        // Une seule pile d'annulation pour le montage, le cadre, le recadrage et les annotations.
+        recording?.undoHooks = RecordingEditorState.UndoHooks(
+            register: { [weak self] in self?.pushUndo() },
+            undo: { [weak self] in self?.undo() },
+            redo: { [weak self] in self?.redo() }
+        )
     }
 
     /// Sauvegarde le montage peu après chaque changement, et retient les réglages pour la prochaine fois.
@@ -200,6 +243,7 @@ final class EditorDocument: ObservableObject {
         c.top = max(0, min(c.top, h - minimum))
         c.bottom = max(0, min(c.bottom, h - minimum - c.top))
         guard c != cropInsets else { return }
+        pushUndo(grouping: "recadrage")
         // Les annotations restent collées au contenu quand on rogne le bord gauche ou haut.
         let dx = CGFloat(cropInsets.left - c.left)
         let dy = CGFloat(cropInsets.top - c.top)
@@ -225,7 +269,7 @@ final class EditorDocument: ObservableObject {
 
     private func applyDetected(_ insets: CropInsets) {
         if insets.isZero {
-            showToast("Aucune bordure détectée")
+            showToast("Aucune bordure détectée", kind: .info)
         } else {
             setCrop(insets)
             showToast("Bordures retirées")
@@ -379,22 +423,72 @@ final class EditorDocument: ObservableObject {
         return nil
     }
 
+    // MARK: - Cadre
+
+    /// Fond, marge, coins, ombre et format, lus et modifiés d'un bloc.
+    var style: FrameStyle {
+        get {
+            FrameStyle(background: background, padding: padding, cornerRadius: cornerRadius,
+                       shadow: shadow, aspect: aspect)
+        }
+        set {
+            if background != newValue.background { background = newValue.background }
+            if padding != newValue.padding { padding = newValue.padding }
+            if cornerRadius != newValue.cornerRadius { cornerRadius = newValue.cornerRadius }
+            if shadow != newValue.shadow { shadow = newValue.shadow }
+            if aspect != newValue.aspect { aspect = newValue.aspect }
+        }
+    }
+
+    /// Modifie le cadre depuis l'interface, de façon annulable. `key` nomme le réglage : des changements
+    /// rapprochés du même réglage (un curseur qu'on glisse) ne font qu'une seule annulation.
+    func updateStyle(_ key: String, _ change: (inout FrameStyle) -> Void) {
+        var next = style
+        change(&next)
+        guard next != style else { return }
+        pushUndo(grouping: "cadre." + key)
+        style = next
+    }
+
     // MARK: - Annuler / Rétablir
 
     func pushUndo() {
         undoStack.append(snapshot())
         if undoStack.count > 150 { undoStack.removeFirst() }
         redoStack.removeAll()
+        undoGroupKey = nil
     }
 
-    /// L'historique est gardé dans le repère de l'image d'origine (avant recadrage) :
-    /// un recadrage fait entre-temps ne décale donc pas les annotations qu'on restaure.
-    private func snapshot() -> [Annotation] {
-        shifted(annotations, dx: CGFloat(cropInsets.left), dy: CGFloat(cropInsets.top))
+    /// Pour un réglage continu : n'enregistre un point d'annulation qu'au premier changement d'une série
+    /// (même réglage, moins d'une seconde d'écart, et rien d'autre modifié entre-temps).
+    func pushUndo(grouping key: String) {
+        let now = Date()
+        if undoGroupKey == key, now.timeIntervalSince(undoGroupDate) < 1 {
+            undoGroupDate = now
+            return
+        }
+        pushUndo()
+        undoGroupKey = key
+        undoGroupDate = now
     }
 
-    private func restore(_ snapshot: [Annotation]) {
-        annotations = shifted(snapshot, dx: -CGFloat(cropInsets.left), dy: -CGFloat(cropInsets.top))
+    private func snapshot() -> DocumentSnapshot {
+        DocumentSnapshot(annotations: shifted(annotations, dx: CGFloat(cropInsets.left), dy: CGFloat(cropInsets.top)),
+                         crop: cropInsets,
+                         style: style,
+                         edit: recording?.edit)
+    }
+
+    private func restore(_ snapshot: DocumentSnapshot) {
+        if style != snapshot.style { style = snapshot.style }
+        if cropInsets != snapshot.crop {
+            cropInsets = snapshot.crop
+            refreshImage()
+        }
+        annotations = shifted(snapshot.annotations, dx: -CGFloat(cropInsets.left), dy: -CGFloat(cropInsets.top))
+        if let edit = snapshot.edit, let recording, recording.edit != edit {
+            recording.restoreEdit(edit)
+        }
         validateSelection()
     }
 
@@ -415,12 +509,22 @@ final class EditorDocument: ObservableObject {
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(snapshot())
         restore(previous)
+        undoGroupKey = nil
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(snapshot())
         restore(next)
+        undoGroupKey = nil
+    }
+
+    private func undoAvailabilityChanged() {
+        let undoable = !undoStack.isEmpty
+        let redoable = !redoStack.isEmpty
+        if canUndo != undoable { canUndo = undoable }
+        if canRedo != redoable { canRedo = redoable }
+        recording?.setUndoAvailability(canUndo: undoable, canRedo: redoable)
     }
 
     private func validateSelection() {
@@ -518,13 +622,15 @@ final class EditorDocument: ObservableObject {
 
     // MARK: - Notification éphémère
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, kind: ToastMessage.Kind = .success) {
         toastToken += 1
         let token = toastToken
         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            toast = message
+            toast = ToastMessage(text: message, kind: kind)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+        // Un avertissement reste un peu plus longtemps : il demande à être lu.
+        let delay = kind == .warning ? 3.2 : 1.8
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.toastToken == token else { return }
             withAnimation(.easeOut(duration: 0.25)) {
                 self.toast = nil
