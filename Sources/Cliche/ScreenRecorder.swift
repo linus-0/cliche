@@ -58,6 +58,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// Dossier de l'enregistrement.
     let folder: URL
     private let fps: Int
+    private let options: RecordingOptions
+    /// Capture du micro et de la webcam, déjà en route (nil : ni l'un ni l'autre).
+    private let media: MediaCapture?
 
     /// Appelé sur le fil principal si le flux s'arrête tout seul (erreur système, écran débranché…).
     var onInterruption: ((Error) -> Void)?
@@ -70,11 +73,19 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     /// File où arrivent les images ; l'écriture du fichier s'y fait entièrement.
     private let sampleQueue = DispatchQueue(label: "fr.cliche.app.enregistrement", qos: .userInitiated)
+    /// File où arrive le son du Mac.
+    private let audioQueue = DispatchQueue(label: "fr.cliche.app.enregistrement.son", qos: .userInitiated)
 
-    init(target: RecordingTarget, folder: URL, fps: Int = 30) {
+    /// - Parameters:
+    ///   - options: ce qu'on enregistre en plus de l'écran (son du Mac, micro, webcam).
+    ///   - media: capture du micro et de la webcam, préparée et mise en route par l'appelant.
+    init(target: RecordingTarget, folder: URL, fps: Int = 30, options: RecordingOptions = RecordingOptions(),
+         media: MediaCapture? = nil) {
         self.target = target
         self.folder = folder
         self.fps = min(max(fps, 1), 120)
+        self.options = options
+        self.media = media
         super.init()
     }
 
@@ -87,10 +98,58 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         stream.stopCapture(completionHandler: nil)
         Task { @MainActor in tracker.stop() }
         sampleQueue.async { writer.cancel() }
+        media?.detach()
+        session.sideWriters.forEach { $0.cancel() }
     }
 
     var isRecording: Bool {
         lock.withLock { phase == .recording }
+    }
+
+    // MARK: - Pause
+
+    var isPaused: Bool {
+        lock.withLock { session?.pauses.isPaused ?? false }
+    }
+
+    /// Durée enregistrée jusqu'ici, pauses déduites (0 tant que la première image n'est pas arrivée).
+    var elapsed: Double {
+        lock.withLock {
+            guard let session, let first = session.firstFrameHost else { return 0 }
+            let pauses = session.pauses
+            return max(0, pauses.recordingTime(CursorTracker.hostTime()) - pauses.recordingTime(first))
+        }
+    }
+
+    /// Met l'enregistrement en pause : ce qui se passe ensuite n'est ni filmé ni entendu, jusqu'à `resume()`.
+    /// La vidéo ne garde aucune trace de la pause. Renvoie faux s'il n'y a rien à mettre en pause.
+    @discardableResult
+    func pause() -> Bool {
+        let now = CursorTracker.hostTime()
+        guard let session = lock.withLock({ phase == .recording ? self.session : nil }),
+              session.pauses.pause(at: now) else { return false }
+        let tracker = session.tracker
+        Task { @MainActor in tracker.notePause(hostTime: now) }
+        return true
+    }
+
+    @discardableResult
+    func resume() -> Bool {
+        let now = CursorTracker.hostTime()
+        guard let session = lock.withLock({ phase == .recording ? self.session : nil }),
+              session.pauses.resume(at: now) else { return false }
+        let tracker = session.tracker
+        Task { @MainActor in tracker.noteResume(hostTime: now) }
+        // L'écran a pu changer pendant la pause sans rien envoyer depuis : on écrit son état à la reprise.
+        let time = session.fileTime(forHost: now)
+        sampleQueue.async { session.writer.resume(at: time) }
+        return true
+    }
+
+    /// La zone enregistrée a bougé à l'écran (fenêtre déplacée) : la souris est mesurée dans la nouvelle.
+    @MainActor
+    func updateRegion(_ region: CGRect) {
+        lock.withLock { session?.tracker }?.updateRegion(region)
     }
 
     /// Retard de la première image sur l'horloge hôte lors du dernier enregistrement, en secondes
@@ -130,6 +189,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                     if let error = session.earlyError { throw error }
                     phase = .recording
                 }
+                media?.attach(microphone: session.microphone, camera: session.camera)
             } catch {
                 lock.withLock { self.session = nil }
                 await discard(session)
@@ -193,21 +253,42 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         configuration.queueDepth = 6
         configuration.scalesToFit = false
         configuration.captureResolution = .best
-        configuration.capturesAudio = false
+        configuration.capturesAudio = options.systemAudio
+        if options.systemAudio {
+            configuration.sampleRate = 48_000
+            configuration.channelCount = 2
+            // Les sons de Cliché lui-même ne sont pas enregistrés.
+            configuration.excludesCurrentProcessAudio = true
+        }
         // Fenêtre seule : sans son ombre, l'image fait exactement la taille de la fenêtre.
         configuration.ignoreShadowsSingleWindow = true
 
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
+        if options.systemAudio {
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+        }
 
         let tracker = await CursorTracker(region: target.regionRect,
                                           journalURL: folder.appendingPathComponent(RecordingFiles.journal))
         let writer = RecordingFrameWriter(url: folder.appendingPathComponent(RecordingFiles.video), fps: fps)
         // Sans fraction de seconde : la date relue dans info.json (ISO 8601) est exactement celle-ci.
         let createdAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-        return CaptureSession(stream: stream, tracker: tracker, writer: writer,
-                              clock: stream.synchronizationClock ?? CMClockGetHostTimeClock(),
-                              pointSize: geometry.pointSize, createdAt: createdAt)
+        let session = CaptureSession(stream: stream, tracker: tracker, writer: writer,
+                                     clock: stream.synchronizationClock ?? CMClockGetHostTimeClock(),
+                                     pointSize: geometry.pointSize, createdAt: createdAt)
+
+        // Le son et la webcam vont chacun dans leur fichier ; le début de chacun est noté dans le journal,
+        // pour pouvoir les recaler si l'enregistrement est interrompu.
+        func sideWriter(_ file: String) -> SideTrackWriter {
+            SideTrackWriter(url: folder.appendingPathComponent(file), clock: session.pauses) { time in
+                Task { @MainActor in tracker.noteMediaStart(file: file, hostTime: time) }
+            }
+        }
+        if options.systemAudio { session.systemAudio = sideWriter(RecordingFiles.systemAudio) }
+        if options.microphone, media?.hasMicrophone == true { session.microphone = sideWriter(RecordingFiles.microphone) }
+        if options.camera, media?.hasCamera == true { session.camera = sideWriter(RecordingFiles.camera) }
+        return session
     }
 
     /// Tout l'écran, sans les fenêtres de Cliché (barre d'enregistrement, cadre de sélection…).
@@ -274,8 +355,10 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
         let raw = await halt.value
         let writer = session.writer
+        media?.detach()
         do {
-            let summary = try await finish(writer, at: lock.withLock { session.end })
+            let (end, endHost, firstFrameHost) = lock.withLock { (session.end, session.endHost, session.firstFrameHost) }
+            let summary = try await finish(writer, at: end)
             lock.withLock { lastFirstFrameDelay = session.firstFrameDelay }
 
             // La durée qui compte est celle du fichier tel qu'il sera relu.
@@ -285,28 +368,64 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                 duration = measured
             }
 
+            // Le son et la webcam : chaque fichier commence à son propre instant, on note son retard
+            // sur la vidéo de l'écran (en temps enregistré, donc pauses retirées).
+            let videoStart = session.hostSeconds(fromStream: summary.firstTime)
+            let stopped = endHost ?? CursorTracker.hostTime()
+            var audio: [RecordingAudioFile] = []
+            for (kind, side) in [(AudioTrackKind.system, session.systemAudio), (AudioTrackKind.microphone, session.microphone)] {
+                guard let done = await side?.finish(atHostTime: stopped) else { continue }
+                audio.append(RecordingAudioFile(kind: kind, file: done.url.lastPathComponent,
+                                                offset: done.firstRecordingTime - videoStart))
+            }
+            let camera = await session.camera?.finish(atHostTime: stopped)
+
             let info = RecordingInfo(pixelWidth: summary.pixelWidth, pixelHeight: summary.pixelHeight,
                                      pointWidth: Double(session.pointSize.width),
                                      pointHeight: Double(session.pointSize.height),
-                                     duration: duration, fps: fps, kind: target.kind, createdAt: session.createdAt)
-            let track = CursorTracker.track(from: raw, start: session.hostSeconds(fromStream: summary.firstTime),
-                                            duration: duration)
+                                     duration: duration, fps: fps, kind: target.kind, createdAt: session.createdAt,
+                                     audio: audio.isEmpty ? nil : audio,
+                                     cameraOffset: camera.map { $0.firstRecordingTime - videoStart })
+            let pauses = session.pauses.snapshot
+            // Instant réel de la première image : son instant dans le fichier, plus les pauses qui l'ont précédée.
+            let start = firstFrameHost ?? videoStart
+            let track = CursorTracker.track(from: raw, start: start, duration: duration, pauses: pauses)
 
             try RecordingStore.write(info, track, in: folder)
             RecordingStore.removeWorkFiles(in: folder)
             return RecordingResult(folder: folder, videoURL: writer.url, info: info, track: track)
         } catch {
             try? FileManager.default.removeItem(at: writer.url)
+            session.sideWriters.forEach { $0.cancel() }
             RecordingStore.removeWorkFiles(in: folder)
             throw error
         }
+    }
+
+    /// Abandonne l'enregistrement en cours : tout s'arrête et ce qui a été écrit est supprimé.
+    func cancel() async {
+        let session: CaptureSession? = lock.withLock {
+            guard phase == .recording || phase == .interrupted, let current = self.session else { return nil }
+            self.session = nil
+            phase = .stopping
+            return current
+        }
+        guard let session else { return }
+        await discard(session)
+        RecordingStore.removeWorkFiles(in: folder)
+        RecordingStore.removeIfEmpty(folder)
+        lock.withLock { phase = .idle }
     }
 
     /// Fige la session à l'instant `time` : les images plus tardives sont ignorées, le suivi de la souris
     /// s'arrête, le flux aussi. À appeler sous verrou, une seule fois par session.
     private func beginHalt(_ session: CaptureSession, atHostTime time: CMTime,
                            stopStream: Bool) -> Task<CursorTracker.RawTrack, Never> {
-        let end = session.streamTime(fromHost: time)
+        // Pendant une pause, l'enregistrement s'arrête là où la pause a commencé. À partir d'ici,
+        // l'horloge de l'enregistrement refuse tout ce qui est plus tardif (images, son, caméra).
+        let endHost = session.pauses.stop(at: time.seconds)
+        let end = session.fileTime(forHost: endHost)
+        session.endHost = endHost
         let queue = sampleQueue
         let task = Task { () -> CursorTracker.RawTrack in
             queue.async { session.writer.cutoff = end }
@@ -330,12 +449,14 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     /// Abandonne une session : arrête tout et supprime le fichier commencé.
     private func discard(_ session: CaptureSession) async {
+        media?.detach()
         if let halt = lock.withLock({ session.halt }) {
             _ = await halt.value
         } else {
             await session.tracker.stop()
             try? await session.stream.stopCapture()
         }
+        session.sideWriters.forEach { $0.cancel() }
         let writer = session.writer
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             sampleQueue.async {
@@ -348,21 +469,33 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     // MARK: - Images et interruptions
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid,
-              let session = lock.withLock({ self.session }), session.stream === stream else { return }
+        guard sampleBuffer.isValid, let session = lock.withLock({ self.session }), session.stream === stream else { return }
+        if type == .audio {
+            // Le son du Mac, sur sa propre file.
+            session.systemAudio?.appendAudio(sampleBuffer, hostTime: session.hostTime(fromStream: sampleBuffer.presentationTimeStamp))
+            return
+        }
+        guard type == .screen else { return }
         let writer = session.writer
         // Une image restée en attente (encodeur occupé) part dès que possible, même si l'écran ne bouge plus.
         writer.retryPending()
         // ScreenCaptureKit envoie aussi des tampons sans image (écran inchangé, flux suspendu…).
         if Self.isComplete(sampleBuffer), let buffer = sampleBuffer.imageBuffer {
             let time = sampleBuffer.presentationTimeStamp
-            if session.firstFrameDelay == nil {
-                let firstFrame = session.hostSeconds(fromStream: time)
-                session.firstFrameDelay = CursorTracker.hostTime() - firstFrame
-                let tracker = session.tracker
-                Task { @MainActor in tracker.noteFirstFrame(hostTime: firstFrame) }
+            let host = session.hostSeconds(fromStream: time)
+            if let shift = session.pauses.shift(at: host) {
+                if session.firstFrameDelay == nil {
+                    session.firstFrameDelay = CursorTracker.hostTime() - host
+                    lock.withLock { session.firstFrameHost = host }
+                    let tracker = session.tracker
+                    Task { @MainActor in tracker.noteFirstFrame(hostTime: host) }
+                }
+                // Dans le fichier, le temps passé en pause n'existe pas.
+                writer.append(buffer, at: shift > 0 ? time - CMTime(seconds: shift, preferredTimescale: 1_000_000_000) : time)
+            } else {
+                // En pause : rien n'est écrit. L'image est gardée de côté pour la reprise.
+                writer.hold(buffer)
             }
-            writer.append(buffer, at: time)
         }
         if let failure = writer.failure {
             interrupt(session, error: failure, stopStream: true)
@@ -414,10 +547,23 @@ private final class CaptureSession: @unchecked Sendable {
     let pointSize: CGSize
     let createdAt: Date
 
+    /// Pauses de l'enregistrement : la même horloge pour l'écran, le son, la caméra et la souris.
+    let pauses = RecordingClock()
+    // Fichiers écrits à côté de la vidéo de l'écran ; fixés avant le démarrage du flux.
+    var systemAudio: SideTrackWriter?
+    var microphone: SideTrackWriter?
+    var camera: SideTrackWriter?
+
+    var sideWriters: [SideTrackWriter] { [systemAudio, microphone, camera].compactMap { $0 } }
+
     // Sous le verrou de l'enregistreur.
     var halt: Task<CursorTracker.RawTrack, Never>?
-    /// Instant de l'arrêt, sur l'horloge du flux.
+    /// Instant de l'arrêt dans le fichier de l'écran (horloge du flux, pauses retirées).
     var end = CMTime.invalid
+    /// Instant de l'arrêt sur l'horloge hôte.
+    var endHost: Double?
+    /// Instant de la première image écrite, sur l'horloge hôte.
+    var firstFrameHost: Double?
     var earlyError: Error?
 
     // Sur la file des images uniquement.
@@ -438,9 +584,23 @@ private final class CaptureSession: @unchecked Sendable {
         return CFEqual(clock, host) ? time : CMSyncConvertTime(time, from: host, to: clock)
     }
 
-    func hostSeconds(fromStream time: CMTime) -> Double {
+    func hostTime(fromStream time: CMTime) -> CMTime {
         let host = CMClockGetHostTimeClock()
-        return (CFEqual(clock, host) ? time : CMSyncConvertTime(time, from: clock, to: host)).seconds
+        return CFEqual(clock, host) ? time : CMSyncConvertTime(time, from: clock, to: host)
+    }
+
+    func hostSeconds(fromStream time: CMTime) -> Double {
+        hostTime(fromStream: time).seconds
+    }
+
+    /// Instant du fichier de l'écran pour un instant de l'horloge hôte : l'horloge du flux, pauses retirées.
+    /// Un instant pris dans une pause donne le début de cette pause.
+    func fileTime(forHost seconds: Double) -> CMTime {
+        let timeline = pauses.snapshot
+        let instant = timeline.clamped(seconds)
+        let stream = streamTime(fromHost: CMTime(seconds: instant, preferredTimescale: 1_000_000_000))
+        let paused = timeline.pausedDuration(before: instant)
+        return paused > 0 ? stream - CMTime(seconds: paused, preferredTimescale: 1_000_000_000) : stream
     }
 }
 
@@ -544,6 +704,8 @@ final class RecordingFrameWriter: @unchecked Sendable {
     private var pending: (buffer: CVPixelBuffer, time: CMTime)?
     /// Dernière image reçue, réécrite à l'arrêt pour que le fichier dure jusque-là.
     private var latest: CVPixelBuffer?
+    /// Dernière image reçue pendant une pause (voir `hold`).
+    private var held: CVPixelBuffer?
     private var pixelWidth = 0
     private var pixelHeight = 0
     private var frames = 0
@@ -594,6 +756,24 @@ final class RecordingFrameWriter: @unchecked Sendable {
     func retryPending() {
         guard !isFinished else { return }
         writePending()
+    }
+
+    /// Image reçue pendant une pause : elle n'est pas écrite, seulement gardée pour la reprise.
+    /// (Elle ne remplace pas `latest` : si l'enregistrement s'arrête pendant la pause, la vidéo se
+    /// termine sur la dernière image d'avant la pause, pas sur ce qui s'est passé pendant.)
+    func hold(_ buffer: CVPixelBuffer) {
+        guard !isFinished, failure == nil, writer != nil else { return }
+        held = buffer
+    }
+
+    /// Reprise après une pause, à l'instant `time` du fichier. L'écran a pu changer pendant la pause
+    /// puis ne plus bouger : ScreenCaptureKit n'enverrait alors rien, et la vidéo montrerait l'écran
+    /// d'avant la pause. On écrit donc tout de suite son état le plus récent.
+    func resume(at time: CMTime) {
+        guard !isFinished, failure == nil, let held else { return }
+        self.held = nil
+        let tick = CMTime(value: 1, timescale: 600)
+        append(held, at: lastTime.isValid ? CMTimeMaximum(time, lastTime + tick) : time)
     }
 
     private func writePending() {
@@ -672,6 +852,7 @@ final class RecordingFrameWriter: @unchecked Sendable {
         }
         pending = nil
         latest = nil
+        held = nil
     }
 
     /// L'encodeur travaille en temps réel et peut être occupé un instant : on lui laisse une demi-seconde.
@@ -729,6 +910,7 @@ final class RecordingFrameWriter: @unchecked Sendable {
                               pixelWidth: pixelWidth, pixelHeight: pixelHeight, frames: frames)
         pending = nil
         latest = nil
+        held = nil
         writer.finishWriting { [self] in
             if let writer = self.writer, writer.status == .completed {
                 completion(.success(summary))
@@ -744,6 +926,7 @@ final class RecordingFrameWriter: @unchecked Sendable {
         isFinished = true
         pending = nil
         latest = nil
+        held = nil
         if let writer { abandon(writer) }
     }
 

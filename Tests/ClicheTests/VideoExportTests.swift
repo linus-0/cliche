@@ -82,10 +82,29 @@ private func soundLevel(of url: URL) async throws -> (peak: Float, duration: Dou
     return (peak, duration, tracks.count)
 }
 
-private func recordingInfo(duration: Double, audioTracks: [String]? = nil, cameraOffset: Double? = nil) -> RecordingInfo {
+private func recordingInfo(duration: Double, audio: [RecordingAudioFile]? = nil, cameraOffset: Double? = nil) -> RecordingInfo {
     RecordingInfo(pixelWidth: 320, pixelHeight: 200, pointWidth: 320, pointHeight: 200, duration: duration, fps: 30,
                   kind: "display", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
-                  audioTracks: audioTracks, cameraOffset: cameraOffset)
+                  audio: audio, cameraOffset: cameraOffset)
+}
+
+/// Écrit une bande son comme le fait un enregistrement : une note pure, du début à `duration` secondes.
+/// `start` : instant du premier morceau sur l'horloge de l'enregistrement.
+func makeSoundtrack(at url: URL, frequency: Double, start: Double = 100, duration: Double, channels: Int = 1,
+                    sampleRate: Double = 48_000, clock: RecordingClock = RecordingClock()) async throws -> SideTrackWriter.Summary {
+    let writer = SideTrackWriter(url: url, clock: clock)
+    let chunk = 1024
+    var position = Int((start * sampleRate).rounded())
+    let end = Int(((start + duration) * sampleRate).rounded())
+    while position < end {
+        let tone = try makeTone(frequency: frequency, start: position, count: min(chunk, end - position),
+                                sampleRate: sampleRate, channels: channels)
+        writer.appendAudio(tone, hostTime: tone.presentationTimeStamp)
+        position += chunk
+        // L'encodeur travaille en temps réel : on lui laisse le temps de suivre.
+        try await Task.sleep(nanoseconds: 500_000)
+    }
+    return try #require(await writer.finish(atHostTime: start + duration))
 }
 
 @MainActor
@@ -253,31 +272,47 @@ private func recordingInfo(duration: Double, audioTracks: [String]? = nil, camer
 }
 
 @MainActor
-@Test func exportVideoMixeLesPistesSon() async throws {
+@Test func exportVideoMixeLesBandesSon() async throws {
     let folder = try temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let (defaults, suite) = scratchDefaults()
     defer { defaults.removePersistentDomain(forName: suite) }
 
-    // Deux pistes, comme un enregistrement avec le son du Mac et le micro.
+    // Un enregistrement de deux secondes, avec le son du Mac et le micro, chacun dans son fichier.
     let source = folder.appendingPathComponent(RecordingFiles.video)
-    try await makeMovie(at: source, frames: 60, tones: [440, 660])
+    try await makeMovie(at: source, frames: 60)
     let (video, first) = try await VideoSource.load(url: source)
-    #expect(video.audioTracks.count == 2 && video.audioTimeRanges.count == 2)
+    #expect(video.audioTracks.isEmpty)
+    let systemURL = folder.appendingPathComponent(RecordingFiles.systemAudio)
+    let microphoneURL = folder.appendingPathComponent(RecordingFiles.microphone)
+    _ = try await makeSoundtrack(at: systemURL, frequency: 440, duration: 2, channels: 2)
+    // Le micro a démarré une demi-seconde après la vidéo.
+    _ = try await makeSoundtrack(at: microphoneURL, frequency: 660, duration: 1.5)
+    let system = try #require(await Soundtrack.load(url: systemURL, kind: AudioTrackKind.system, offset: 0))
+    let microphone = try #require(await Soundtrack.load(url: microphoneURL, kind: AudioTrackKind.microphone, offset: 0.5))
+    #expect(abs(system.timeRange.duration.seconds - 2) < 0.1, "son du Mac : \(system.timeRange.duration.seconds) s")
+    #expect(abs(microphone.timeRange.duration.seconds - 1.5) < 0.1, "micro : \(microphone.timeRange.duration.seconds) s")
 
-    let info = recordingInfo(duration: video.duration, audioTracks: [AudioTrackKind.system, AudioTrackKind.microphone])
+    let info = recordingInfo(duration: video.duration, audio: [
+        RecordingAudioFile(kind: AudioTrackKind.system, file: RecordingFiles.systemAudio, offset: 0),
+        RecordingAudioFile(kind: AudioTrackKind.microphone, file: RecordingFiles.microphone, offset: 0.5)
+    ])
     let doc = EditorDocument(video: video, firstFrame: first, info: info, track: .empty, folder: nil,
-                             edit: RecordingEdit(), defaults: defaults)
+                             edit: RecordingEdit(), soundtracks: [system, microphone], defaults: defaults)
     plainStyle(doc, padding: 0, background: .solid(RGBA(hex: 0x000000)))
     let state = try #require(doc.recording)
+    #expect(doc.hasSoundtrack(AudioTrackKind.system) && doc.hasSoundtrack(AudioTrackKind.microphone))
 
     var rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.exportMaxSize)
     #expect(rendered.structure.audioTracks == 2)
     #expect(rendered.audioMix?.inputParameters.count == 2)
+    // Le micro est posé une demi-seconde après le début, comme à l'enregistrement.
+    let microphoneTrack = try #require(rendered.composition.tracks(withMediaType: .audio).last)
+    let microphoneStart = microphoneTrack.segments.first { !$0.isEmpty }?.timeMapping.target.start.seconds
+    #expect(abs((microphoneStart ?? -1) - 0.5) < 0.06, "début du micro : \(String(describing: microphoneStart))")
 
-    // Micro coupé : seule la piste du Mac reste, à plein volume.
+    // Micro coupé : seule la bande du Mac reste, à plein volume.
     state.edit.audio.microphoneVolume = 0
-    #expect(doc.audioVolume(forTrack: 0) == 1 && doc.audioVolume(forTrack: 1) == 0)
     rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.exportMaxSize)
     #expect(rendered.structure.audioTracks == 1)
     let full = folder.appendingPathComponent("plein.mp4")
@@ -310,6 +345,34 @@ private func recordingInfo(duration: Double, audioTracks: [String]? = nil, camer
     doc.muted = true
     rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.exportMaxSize)
     #expect(rendered.structure.audioTracks == 0 && rendered.audioMix == nil)
+    let silent = folder.appendingPathComponent("muet.mp4")
+    #expect(await exportMovie(doc, to: silent) == nil)
+    #expect(try await soundLevel(of: silent).tracks == 0)
+}
+
+@MainActor
+@Test func exportVideoGardeLeSonDUneVideoImportee() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (defaults, suite) = scratchDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let source = folder.appendingPathComponent("importee.mov")
+    try await makeMovie(at: source, frames: 45, tones: [440])
+    let (video, first) = try await VideoSource.load(url: source)
+    let doc = EditorDocument(image: first, pixelScale: 1, video: video, defaults: defaults)
+    doc.trimEnd = video.duration
+    plainStyle(doc, padding: 0, background: .solid(RGBA(hex: 0x000000)))
+    #expect(doc.soundtracks.count == 1 && doc.soundtracks.first?.kind == AudioTrackKind.video)
+
+    let movie = folder.appendingPathComponent("export.mp4")
+    #expect(await exportMovie(doc, to: movie) == nil)
+    let level = try await soundLevel(of: movie)
+    #expect(level.tracks == 1)
+    #expect(abs(level.duration - 1.5) < 0.15, "durée du son : \(level.duration)")
+    #expect(level.peak > 0.3 && level.peak < 0.5, "niveau : \(level.peak)")
+
+    doc.muted = true
     let silent = folder.appendingPathComponent("muet.mp4")
     #expect(await exportMovie(doc, to: silent) == nil)
     #expect(try await soundLevel(of: silent).tracks == 0)

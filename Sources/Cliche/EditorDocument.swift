@@ -101,6 +101,8 @@ final class EditorDocument: ObservableObject {
     let filmstrip: Filmstrip?
     /// Vidéo de la webcam filmée pendant l'enregistrement (nil : pas de caméra).
     let camera: VideoSource?
+    /// Bandes son : celles enregistrées avec l'écran (son du Mac, micro), ou celles de la vidéo importée.
+    let soundtracks: [Soundtrack]
     private var recordingObservers = Set<AnyCancellable>()
 
     // Annotations
@@ -179,7 +181,7 @@ final class EditorDocument: ObservableObject {
     /// Enregistrement d'écran fait par Cliché. `edit` : montage sauvegardé lors d'une ouverture précédente.
     convenience init(video: VideoSource, firstFrame: CGImage, info: RecordingInfo, track: CursorTrack,
                      folder: URL?, edit: RecordingEdit? = nil, camera: VideoSource? = nil,
-                     defaults: UserDefaults = .standard) {
+                     soundtracks: [Soundtrack] = [], defaults: UserDefaults = .standard) {
         var initial = edit ?? RecordingEdit(zoom: RecordingStore.defaultZoom, cursor: RecordingStore.defaultCursor)
         if edit == nil {
             // Premier montage : un zoom sur chaque groupe de clics.
@@ -190,17 +192,43 @@ final class EditorDocument: ObservableObject {
             AutoZoom.segments(clicks: track.clicks, duration: video.duration, settings: settings)
         }
         self.init(image: firstFrame, pixelScale: CGFloat(info.scale), video: video,
-                  recording: state, recordingInfo: info, recordingFolder: folder, camera: camera, defaults: defaults)
+                  recording: state, recordingInfo: info, recordingFolder: folder, camera: camera,
+                  soundtracks: soundtracks, defaults: defaults)
         self.trimEnd = video.duration
         observeRecording(state)
+    }
+
+    /// Ouvre un enregistrement rangé dans son dossier : la vidéo de l'écran, la souris, le montage déjà
+    /// fait, et ce qui a été enregistré à côté (webcam, son du Mac, micro). Un fichier annexe illisible
+    /// est laissé de côté : l'enregistrement s'ouvre sans lui.
+    static func recording(in folder: URL, defaults: UserDefaults = .standard) async throws -> EditorDocument {
+        let contents = try RecordingStore.load(folder: folder)
+        let (video, firstFrame) = try await VideoSource.load(url: contents.videoURL)
+        video.displayName = folder.lastPathComponent
+        var camera: VideoSource?
+        if let url = contents.cameraURL {
+            camera = try? await VideoSource.load(url: url).0
+        }
+        var soundtracks: [Soundtrack] = []
+        for file in contents.audio {
+            if let soundtrack = await Soundtrack.load(url: folder.appendingPathComponent(file.file), kind: file.kind,
+                                                      offset: file.offset) {
+                soundtracks.append(soundtrack)
+            }
+        }
+        return EditorDocument(video: video, firstFrame: firstFrame, info: contents.info, track: contents.track,
+                              folder: folder, edit: contents.edit, camera: camera, soundtracks: soundtracks,
+                              defaults: defaults)
     }
 
     /// - Parameter defaults: où retenir le cadre et le style d'annotation pour la capture suivante.
     init(image: CGImage, pixelScale: CGFloat, video: VideoSource? = nil,
          recording: RecordingEditorState? = nil, recordingInfo: RecordingInfo? = nil, recordingFolder: URL? = nil,
-         camera: VideoSource? = nil, defaults: UserDefaults = .standard) {
+         camera: VideoSource? = nil, soundtracks: [Soundtrack] = [], defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.camera = camera
+        // Le son de la vidéo elle-même (vidéo importée), puis ce qui a été enregistré à côté.
+        self.soundtracks = (video.map { Soundtrack.embedded(in: $0) } ?? []) + soundtracks
         self.sourceImage = image
         self.image = image
         self.pixelScale = max(1, pixelScale)
@@ -260,11 +288,16 @@ final class EditorDocument: ObservableObject {
             .store(in: &recordingObservers)
     }
 
-    /// Volume de la piste son n° `index` de la vidéo : celui réglé au montage pour un enregistrement
-    /// (son du Mac, micro), 1 pour une vidéo importée.
-    func audioVolume(forTrack index: Int) -> Double {
-        guard let recording, let kinds = recordingInfo?.audioTracks, kinds.indices.contains(index) else { return 1 }
-        return max(0, recording.edit.audio.volume(for: kinds[index]))
+    /// Volume d'une bande son : celui réglé au montage pour le son du Mac et le micro d'un enregistrement,
+    /// 1 pour le son d'une vidéo importée.
+    func audioVolume(for soundtrack: Soundtrack) -> Double {
+        guard let recording else { return 1 }
+        return max(0, recording.edit.audio.volume(for: soundtrack.kind))
+    }
+
+    /// Vrai si le montage a une bande son de ce genre (`AudioTrackKind`).
+    func hasSoundtrack(_ kind: String) -> Bool {
+        soundtracks.contains { $0.kind == kind }
     }
 
     /// Sauvegarde immédiate (à la fermeture de la fenêtre).

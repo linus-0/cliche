@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreMedia
 
 // Socle commun des enregistrements d'écran : données enregistrées, réglages de montage et état
 // de l'éditeur. Conventions partagées par tout le code d'enregistrement :
@@ -86,10 +87,11 @@ struct RecordingInfo: Codable, Equatable {
     /// "display", "area" ou "window".
     var kind: String
     var createdAt: Date
-    /// Pistes son de la vidéo, dans l'ordre du fichier : `AudioTrackKind.system` (son du Mac) et / ou
-    /// `AudioTrackKind.microphone`. nil : enregistrement sans le son.
-    var audioTracks: [String]?
-    /// Retard du début du fichier de la caméra sur celui de l'écran, en secondes. nil : pas de caméra.
+    /// Bandes son enregistrées en même temps que l'écran (son du Mac, micro), chacune dans son fichier.
+    /// nil : enregistrement sans le son.
+    var audio: [RecordingAudioFile]?
+    /// Retard du début du fichier de la caméra sur celui de l'écran, en secondes (négatif si la caméra
+    /// a démarré la première). nil : pas de caméra.
     var cameraOffset: Double?
 
     /// Pixels par point (2 sur un écran Retina).
@@ -97,8 +99,43 @@ struct RecordingInfo: Codable, Equatable {
 }
 
 enum AudioTrackKind {
+    /// Le son du Mac (ce qu'on entend dans les haut-parleurs).
     static let system = "system"
     static let microphone = "microphone"
+    /// Le son d'une vidéo importée.
+    static let video = "video"
+
+    static func title(_ kind: String) -> String {
+        switch kind {
+        case system: return "Son du Mac"
+        case microphone: return "Micro"
+        default: return "Son de la vidéo"
+        }
+    }
+}
+
+/// Une bande son d'un enregistrement : un fichier à part, à côté de la vidéo de l'écran.
+struct RecordingAudioFile: Codable, Equatable {
+    /// `AudioTrackKind.system` ou `AudioTrackKind.microphone`.
+    var kind: String
+    /// Nom du fichier dans le dossier de l'enregistrement.
+    var file: String
+    /// Retard du début de ce fichier sur celui de la vidéo, en secondes (négatif s'il a commencé avant).
+    var offset: Double
+}
+
+/// Ce qu'on enregistre en plus de l'écran.
+struct RecordingOptions: Equatable {
+    /// Le son du Mac.
+    var systemAudio = false
+    var microphone = false
+    /// Identifiant du micro choisi (nil : celui du système).
+    var microphoneID: String?
+    var camera = false
+    /// Identifiant de la caméra choisie (nil : celle du système).
+    var cameraID: String?
+
+    var wantsMedia: Bool { microphone || camera }
 }
 
 /// Noms des fichiers d'un enregistrement (un dossier par enregistrement).
@@ -106,6 +143,16 @@ enum RecordingFiles {
     static let video = "video.mov"
     /// Vidéo de la webcam, si elle était allumée.
     static let camera = "camera.mov"
+    /// Bandes son, si elles étaient demandées.
+    static let systemAudio = "son-du-mac.mov"
+    static let microphone = "micro.mov"
+
+    static func audio(_ kind: String) -> String {
+        kind == AudioTrackKind.microphone ? microphone : systemAudio
+    }
+
+    /// Les fichiers enregistrés en plus de la vidéo de l'écran.
+    static let sideFiles = [camera, systemAudio, microphone]
     static let cursor = "cursor.json"
     static let info = "info.json"
     static let edit = "edit.json"
@@ -135,6 +182,117 @@ struct RecordingPause: Codable, Equatable {
     var end: Double
 
     var duration: Double { max(0, end - start) }
+}
+
+/// Les pauses d'un enregistrement. Sert à passer du temps de l'horloge hôte au « temps enregistré »
+/// (le même, pauses retirées) : c'est lui qui date les images, le son et la souris dans les fichiers.
+struct PauseTimeline: Equatable {
+    /// Pauses terminées, dans l'ordre, sans chevauchement.
+    private(set) var pauses: [RecordingPause] = []
+    /// Début de la pause en cours (nil : on enregistre).
+    private(set) var open: Double?
+    /// Instant de l'arrêt : rien n'est gardé au-delà.
+    private(set) var end: Double?
+
+    init(pauses: [RecordingPause] = [], open: Double? = nil) {
+        self.pauses = pauses.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
+        self.open = open
+    }
+
+    var isPaused: Bool { open != nil }
+    var isStopped: Bool { end != nil }
+
+    /// Met en pause à l'instant `time`. Renvoie faux si c'était déjà le cas, ou si c'est fini.
+    @discardableResult
+    mutating func pause(at time: Double) -> Bool {
+        guard open == nil, end == nil else { return false }
+        // Jamais avant la fin de la pause précédente.
+        open = max(time, pauses.last?.end ?? -.infinity)
+        return true
+    }
+
+    @discardableResult
+    mutating func resume(at time: Double) -> Bool {
+        guard let start = open, end == nil else { return false }
+        open = nil
+        if time > start { pauses.append(RecordingPause(start: start, end: time)) }
+        return true
+    }
+
+    /// Arrête à l'instant `time`, ou au début de la pause en cours. Renvoie l'instant retenu.
+    @discardableResult
+    mutating func stop(at time: Double) -> Double {
+        if let end { return end }
+        let stopped = open.map { min($0, time) } ?? time
+        end = stopped
+        return stopped
+    }
+
+    /// Durée des pauses terminées avant `time`.
+    func pausedDuration(before time: Double) -> Double {
+        var total = 0.0
+        for pause in pauses where pause.start < time {
+            total += min(pause.end, time) - pause.start
+        }
+        return total
+    }
+
+    /// Vrai si ce qui se passe à l'instant `time` est enregistré : ni dans une pause, ni après l'arrêt.
+    func isRecorded(_ time: Double) -> Bool {
+        if let end, time >= end { return false }
+        if let open, time >= open { return false }
+        return !pauses.contains { time >= $0.start && time < $0.end }
+    }
+
+    /// De combien reculer un instant de l'horloge pour obtenir son temps enregistré ;
+    /// nil si rien n'est enregistré à cet instant.
+    func shift(at time: Double) -> Double? {
+        isRecorded(time) ? pausedDuration(before: time) : nil
+    }
+
+    /// L'instant `time`, ramené au début de la pause s'il tombe dans une pause, et à l'arrêt s'il le dépasse.
+    func clamped(_ time: Double) -> Double {
+        var clamped = time
+        if let end { clamped = min(clamped, end) }
+        if let open { clamped = min(clamped, open) }
+        if let pause = pauses.first(where: { clamped >= $0.start && clamped < $0.end }) { clamped = pause.start }
+        return clamped
+    }
+
+    /// Temps enregistré de l'instant `time` ; un instant pris dans une pause (ou après l'arrêt)
+    /// est ramené au début de cette pause (ou à l'arrêt).
+    func recordingTime(_ time: Double) -> Double {
+        let instant = clamped(time)
+        return instant - pausedDuration(before: instant)
+    }
+}
+
+/// L'horloge d'un enregistrement en cours, partagée par tout ce qui écrit (écran, son, caméra, souris) :
+/// tous retirent ainsi exactement les mêmes pauses, et restent synchronisés. Utilisable depuis n'importe quel fil.
+final class RecordingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timeline = PauseTimeline()
+
+    /// Instant présent sur l'horloge hôte, en secondes.
+    static func now() -> Double {
+        CMClockGetTime(CMClockGetHostTimeClock()).seconds
+    }
+
+    var isPaused: Bool { lock.withLock { timeline.isPaused } }
+    var snapshot: PauseTimeline { lock.withLock { timeline } }
+
+    @discardableResult
+    func pause(at time: Double) -> Bool { lock.withLock { timeline.pause(at: time) } }
+
+    @discardableResult
+    func resume(at time: Double) -> Bool { lock.withLock { timeline.resume(at: time) } }
+
+    @discardableResult
+    func stop(at time: Double) -> Double { lock.withLock { timeline.stop(at: time) } }
+
+    func shift(at time: Double) -> Double? { lock.withLock { timeline.shift(at: time) } }
+
+    func recordingTime(_ time: Double) -> Double { lock.withLock { timeline.recordingTime(time) } }
 }
 
 // MARK: - Ce qu'on enregistre
@@ -249,7 +407,11 @@ struct AudioSettings: Codable, Equatable {
     var microphoneVolume = 1.0
 
     func volume(for kind: String) -> Double {
-        kind == AudioTrackKind.microphone ? microphoneVolume : systemVolume
+        switch kind {
+        case AudioTrackKind.microphone: return microphoneVolume
+        case AudioTrackKind.system: return systemVolume
+        default: return 1
+        }
     }
 }
 

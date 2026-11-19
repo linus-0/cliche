@@ -178,3 +178,102 @@ private func writeRecording(in folder: URL, track: CursorTrack?) throws {
     #expect(RecordingStore.interruptedFolders(in: base).isEmpty)
     #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(RecordingFiles.journal).path))
 }
+
+@Test func enregistrementInterrompuAvecSonEtPause() async throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let folder = try RecordingStore.newFolder(in: base)
+    // Ce qu'un plantage laisse : la vidéo, le son du micro dans son fichier, une vidéo de webcam illisible
+    // (interrompue avant son premier fragment), le témoin « en cours » et le journal.
+    try await makeMovie(at: folder.appendingPathComponent(RecordingFiles.video), frames: 60)
+    _ = try await makeSoundtrack(at: folder.appendingPathComponent(RecordingFiles.microphone), frequency: 440,
+                                 start: 1000.25, duration: 1.5)
+    let camera = folder.appendingPathComponent(RecordingFiles.camera)
+    try Data("pas une vidéo".utf8).write(to: camera)
+    let created = Date(timeIntervalSince1970: 1_800_000_000)
+    RecordingStore.savePending(PendingRecording(pointWidth: 160, pointHeight: 100, fps: 30, kind: "display", createdAt: created),
+                               in: folder)
+    let journal = try #require(CursorJournal(url: folder.appendingPathComponent(RecordingFiles.journal)))
+    journal.add(.firstFrame(1000))
+    journal.add(.mediaStart(CursorJournal.MediaStart(file: RecordingFiles.microphone, time: 1000.25)))
+    journal.add(.sample(CursorSample(t: 1000, x: 0.1, y: 0.5)))
+    journal.add(.sample(CursorSample(t: 1001, x: 0.2, y: 0.5)))
+    journal.add(.pause(1001.2))
+    journal.add(.sample(CursorSample(t: 1002, x: 0.9, y: 0.9))) // pendant la pause : ne doit pas rester
+    journal.add(.resume(1003.2))
+    journal.add(.sample(CursorSample(t: 1003.7, x: 0.4, y: 0.5)))
+    journal.flush()
+
+    let read = try #require(CursorJournal.read(url: folder.appendingPathComponent(RecordingFiles.journal)))
+    #expect(read.mediaStarts == [RecordingFiles.microphone: 1000.25])
+    #expect(read.timeline.pauses == [RecordingPause(start: 1001.2, end: 1003.2)])
+
+    let recovered = await RecordingRecovery.recoverInterrupted(in: base)
+    #expect(recovered.map(\.lastPathComponent) == [folder.lastPathComponent])
+    let contents = try RecordingStore.load(folder: folder)
+    // Le micro est retrouvé, avec son quart de seconde de retard sur la vidéo.
+    #expect(contents.info.audio == [RecordingAudioFile(kind: AudioTrackKind.microphone, file: RecordingFiles.microphone, offset: 0.25)])
+    #expect(contents.audio.map(\.file) == [RecordingFiles.microphone])
+    // La vidéo de la webcam, illisible, n'est pas reprise (et ne traîne plus dans le dossier).
+    #expect(contents.info.cameraOffset == nil && contents.cameraURL == nil)
+    #expect(!FileManager.default.fileExists(atPath: camera.path))
+    // La souris : ce qu'elle a fait pendant la pause a disparu, la suite est avancée de deux secondes.
+    let times = contents.track.samples.map(\.t)
+    #expect(times.count == 3)
+    #expect(zip(times, [0, 1, 1.7]).allSatisfy { abs($0 - $1) < 0.001 }, "instants : \(times)")
+    #expect(!contents.track.samples.contains { $0.x == 0.9 })
+
+    // Un fichier son déclaré mais absent du dossier est ignoré à l'ouverture.
+    try FileManager.default.removeItem(at: folder.appendingPathComponent(RecordingFiles.microphone))
+    #expect(try RecordingStore.load(folder: folder).audio.isEmpty)
+}
+
+@Test func dossierSansVideoMaisAvecSonRetire() throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    // Enregistrement raté : il ne reste que le son et la webcam, inutiles sans la vidéo de l'écran.
+    let folder = try RecordingStore.newFolder(in: base)
+    for name in RecordingFiles.sideFiles + [RecordingFiles.journal] {
+        try Data("x".utf8).write(to: folder.appendingPathComponent(name))
+    }
+    #expect(RecordingStore.removeIfEmpty(folder))
+    #expect(!FileManager.default.fileExists(atPath: folder.path))
+    // Avec un fichier que Cliché ne connaît pas, on ne touche à rien.
+    let other = try RecordingStore.newFolder(in: base)
+    try Data("x".utf8).write(to: other.appendingPathComponent("notes.txt"))
+    #expect(!RecordingStore.removeIfEmpty(other))
+}
+
+@MainActor
+@Test func enregistrementOuvertAvecSaWebcamEtSonSon() async throws {
+    let base = try temporaryBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let name = "cliche-tests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+
+    // Un enregistrement complet : l'écran, la webcam, le micro, et un fichier « son du Mac » déclaré mais vide.
+    let folder = try RecordingStore.newFolder(in: base)
+    try await makeMovie(at: folder.appendingPathComponent(RecordingFiles.video), frames: 30)
+    try await makeMovie(at: folder.appendingPathComponent(RecordingFiles.camera), width: 160, height: 120, frames: 30)
+    _ = try await makeSoundtrack(at: folder.appendingPathComponent(RecordingFiles.microphone), frequency: 440, duration: 1)
+    try Data().write(to: folder.appendingPathComponent(RecordingFiles.systemAudio))
+    let info = RecordingInfo(pixelWidth: 320, pixelHeight: 200, pointWidth: 160, pointHeight: 100, duration: 1, fps: 30,
+                             kind: "area", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             audio: [RecordingAudioFile(kind: AudioTrackKind.system, file: RecordingFiles.systemAudio, offset: 0),
+                                     RecordingAudioFile(kind: AudioTrackKind.microphone, file: RecordingFiles.microphone, offset: 0.1),
+                                     RecordingAudioFile(kind: AudioTrackKind.microphone, file: "../ailleurs.mov", offset: 0)],
+                             cameraOffset: -0.05)
+    try RecordingStore.write(info, CursorTrack(samples: [CursorSample(t: 0, x: 0.5, y: 0.5)]), in: folder)
+
+    let doc = try await EditorDocument.recording(in: folder, defaults: defaults)
+    #expect(doc.recording != nil && doc.recordingFolder == folder)
+    #expect(doc.camera != nil)
+    #expect(doc.video?.displayName == folder.lastPathComponent)
+    // Le fichier vide et le fichier hors du dossier sont laissés de côté.
+    #expect(doc.soundtracks.map(\.kind) == [AudioTrackKind.microphone])
+    #expect(doc.soundtracks.first?.offset == 0.1)
+    #expect(doc.hasSoundtrack(AudioTrackKind.microphone) && !doc.hasSoundtrack(AudioTrackKind.system))
+    let rendered = try VideoRenderer.makeComposition(doc, maxSize: VideoRenderer.exportMaxSize)
+    #expect(rendered.structure.hasCamera && rendered.structure.audioTracks == 1)
+}

@@ -137,6 +137,33 @@ final class VideoSource {
     }
 }
 
+/// Une bande son du montage : la piste, ce qu'elle couvre dans son fichier, et son retard sur la vidéo.
+struct Soundtrack {
+    /// Voir `AudioTrackKind` : son du Mac, micro, ou son d'une vidéo importée.
+    let kind: String
+    /// Gardé en vie tant que la piste sert.
+    let asset: AVAsset
+    let track: AVAssetTrack
+    let timeRange: CMTimeRange
+    /// Retard du début du fichier sur celui de la vidéo, en secondes (négatif s'il a commencé avant).
+    let offset: Double
+
+    /// Bande son d'un fichier enregistré à côté de la vidéo ; nil s'il n'a pas de piste son lisible.
+    static func load(url: URL, kind: String, offset: Double) async -> Soundtrack? {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
+              let range = try? await track.load(.timeRange), range.duration > .zero else { return nil }
+        return Soundtrack(kind: kind, asset: asset, track: track, timeRange: range, offset: offset)
+    }
+
+    /// Les pistes son contenues dans la vidéo elle-même.
+    static func embedded(in video: VideoSource) -> [Soundtrack] {
+        zip(video.audioTracks, video.audioTimeRanges).map { track, range in
+            Soundtrack(kind: AudioTrackKind.video, asset: video.asset, track: track, timeRange: range, offset: 0)
+        }
+    }
+}
+
 /// « 0:03,5 » : minutes, secondes et dixièmes, avec une virgule décimale.
 func formatTime(_ seconds: Double) -> String {
     // Arrondi au dixième d'abord : 59,96 s s'écrit « 1:00,0 » et non « 0:60,0 ».

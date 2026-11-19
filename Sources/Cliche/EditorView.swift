@@ -238,7 +238,7 @@ struct TimelineBar: View {
                 Image(systemName: doc.muted ? "speaker.slash" : "speaker.wave.2")
             }
             .toggleStyle(.button)
-            .disabled(doc.video?.audioTracks.isEmpty ?? true)
+            .disabled(doc.soundtracks.isEmpty)
             .help(doc.muted ? "Son coupé à l'export" : "Son conservé à l'export")
         }
         .padding(.horizontal, 14)

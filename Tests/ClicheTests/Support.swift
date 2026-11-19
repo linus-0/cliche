@@ -60,18 +60,26 @@ func makePixelBuffer(width: Int, height: Int, picture: CGImage? = nil, gray: UIn
     return buffer
 }
 
-/// Morceau de son pour les tests : une note pure de `frequency` Hz, d'amplitude 0,4, en mono 44,1 kHz.
-/// Les `count` mesures commencent à la mesure n° `start` (donc à l'instant start / 44 100 s).
-func makeTone(frequency: Double, start: Int, count: Int, sampleRate: Double = 44_100) throws -> CMSampleBuffer {
+/// Morceau de son pour les tests : une note pure de `frequency` Hz, d'amplitude 0,4 (mono 44,1 kHz par défaut).
+/// Les `count` mesures commencent à la mesure n° `start` (donc à l'instant start / sampleRate secondes).
+func makeTone(frequency: Double, start: Int, count: Int, sampleRate: Double = 44_100, channels: Int = 1) throws -> CMSampleBuffer {
+    let frameBytes = UInt32(4 * channels)
     var description = AudioStreamBasicDescription(
         mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
         mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-        mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
+        mBytesPerPacket: frameBytes, mFramesPerPacket: 1, mBytesPerFrame: frameBytes,
+        mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
     var format: CMAudioFormatDescription?
     CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &description, layoutSize: 0, layout: nil,
                                    magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
-    let samples = (0..<count).map { Float(sin(2 * Double.pi * frequency * Double(start + $0) / sampleRate) * 0.4) }
-    let byteCount = count * MemoryLayout<Float>.size
+    // Canaux entrelacés : la même note sur chacun.
+    var samples: [Float] = []
+    samples.reserveCapacity(count * channels)
+    for index in 0..<count {
+        let value = Float(sin(2 * Double.pi * frequency * Double(start + index) / sampleRate) * 0.4)
+        for _ in 0..<channels { samples.append(value) }
+    }
+    let byteCount = samples.count * MemoryLayout<Float>.size
     var block: CMBlockBuffer?
     CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
                                        blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,

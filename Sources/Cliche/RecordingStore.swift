@@ -65,6 +65,8 @@ enum RecordingStore {
         let videoURL: URL
         /// Vidéo de la webcam, si l'enregistrement en a une.
         let cameraURL: URL?
+        /// Bandes son (son du Mac, micro) dont le fichier est bien là.
+        let audio: [RecordingAudioFile]
         let info: RecordingInfo
         let track: CursorTrack
         /// Montage enregistré lors d'une ouverture précédente.
@@ -78,9 +80,15 @@ enum RecordingStore {
         let track = (try? Data(contentsOf: folder.appendingPathComponent(RecordingFiles.cursor)))
             .flatMap { try? decoder.decode(CursorTrack.self, from: $0) } ?? .empty
         let camera = folder.appendingPathComponent(RecordingFiles.camera)
+        let audio = (info.audio ?? []).filter {
+            // Seulement les fichiers de Cliché, dans ce dossier.
+            RecordingFiles.sideFiles.contains($0.file)
+                && FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.file).path)
+        }
         return Contents(folder: folder,
                         videoURL: folder.appendingPathComponent(RecordingFiles.video),
                         cameraURL: info.cameraOffset != nil && FileManager.default.fileExists(atPath: camera.path) ? camera : nil,
+                        audio: audio,
                         info: info,
                         track: track,
                         edit: loadEdit(in: folder))
@@ -199,9 +207,10 @@ enum RecordingStore {
     static func removeIfEmpty(_ folder: URL) -> Bool {
         let files = FileManager.default
         guard let contents = try? files.contentsOfDirectory(atPath: folder.path) else { return false }
-        let leftovers: Set<String> = [RecordingFiles.cursor, RecordingFiles.info, RecordingFiles.edit,
-                                      RecordingFiles.pending, RecordingFiles.journal, RecordingFiles.thumbnail,
-                                      ".DS_Store"]
+        // Sans la vidéo de l'écran, le son et la webcam enregistrés à côté ne servent à rien non plus.
+        let leftovers = Set([RecordingFiles.cursor, RecordingFiles.info, RecordingFiles.edit,
+                             RecordingFiles.pending, RecordingFiles.journal, RecordingFiles.thumbnail,
+                             ".DS_Store"] + RecordingFiles.sideFiles)
         guard contents.allSatisfy({ leftovers.contains($0) }) else { return false }
         return (try? files.removeItem(at: folder)) != nil
     }

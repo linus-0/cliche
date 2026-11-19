@@ -627,11 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Task { @MainActor in
             do {
-                let contents = try RecordingStore.load(folder: folder)
-                let (video, firstFrame) = try await VideoSource.load(url: contents.videoURL)
-                video.displayName = folder.lastPathComponent
-                self.openEditor(document: EditorDocument(video: video, firstFrame: firstFrame, info: contents.info,
-                                                         track: contents.track, folder: folder, edit: contents.edit))
+                self.openEditor(document: try await EditorDocument.recording(in: folder))
             } catch {
                 self.showMessage("Impossible d'ouvrir « \(folder.lastPathComponent) »", detail: error.localizedDescription)
             }

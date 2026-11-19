@@ -27,8 +27,8 @@ final class CursorTracker {
     /// Garde-fou contre les curseurs animés, qui changent d'image en permanence.
     static let maximumShapes = 64
 
-    /// Zone enregistrée, en coordonnées globales.
-    private let region: CGRect
+    /// Zone enregistrée, en coordonnées globales. Elle bouge si on enregistre une fenêtre qu'on déplace.
+    private var region: CGRect
     private var raw = RawTrack()
     private var timer: Timer?
     private var monitors: [Any] = []
@@ -124,6 +124,28 @@ final class CursorTracker {
     func noteFirstFrame(hostTime: Double) {
         journal?.add(.firstFrame(hostTime))
         journal?.flush()
+    }
+
+    /// Pauses et débuts des fichiers annexes (son, caméra) : notés eux aussi, pour la même raison.
+    func notePause(hostTime: Double) {
+        journal?.add(.pause(hostTime))
+        journal?.flush()
+    }
+
+    func noteResume(hostTime: Double) {
+        journal?.add(.resume(hostTime))
+        journal?.flush()
+    }
+
+    func noteMediaStart(file: String, hostTime: Double) {
+        journal?.add(.mediaStart(CursorJournal.MediaStart(file: file, time: hostTime)))
+        journal?.flush()
+    }
+
+    /// La zone enregistrée a bougé (fenêtre déplacée) : les positions suivantes sont mesurées dans la nouvelle.
+    func updateRegion(_ region: CGRect) {
+        guard region != self.region, region.width > 0, region.height > 0 else { return }
+        self.region = region
     }
 
     private func append(_ sample: CursorSample) {
@@ -270,6 +292,35 @@ final class CursorTracker {
     /// Ramène les mesures brutes au temps source : `start` est l'instant (horloge hôte) de la première image
     /// de la vidéo, `duration` la durée du fichier. Ce qui précède la première image ou dépasse la durée est
     /// jeté ; on garde toutefois une position à t = 0 et la forme en vigueur à cet instant.
+    ///
+    /// `pauses` : les pauses de l'enregistrement. Ce que la souris a fait pendant une pause est jeté, et la
+    /// suite est avancée d'autant, comme dans la vidéo.
+    nonisolated static func track(from raw: RawTrack, start: Double, duration: Double,
+                                  pauses: PauseTimeline) -> CursorTrack {
+        guard !pauses.pauses.isEmpty || pauses.isPaused || pauses.isStopped else {
+            return track(from: raw, start: start, duration: duration)
+        }
+        var kept = RawTrack()
+        kept.shapes = raw.shapes
+        kept.samples = raw.samples.compactMap { sample in
+            pauses.shift(at: sample.t).map { CursorSample(t: sample.t - $0, x: sample.x, y: sample.y) }
+        }
+        kept.clicks = raw.clicks.compactMap { click in
+            pauses.shift(at: click.t).map { CursorClick(t: click.t - $0, x: click.x, y: click.y, button: click.button) }
+        }
+        // Une forme de curseur prise pendant une pause vaut à partir de la reprise : de plusieurs
+        // changements pendant la même pause, seul le dernier compte.
+        for change in raw.shapeChanges.sorted(by: { $0.t < $1.t }) {
+            let moved = CursorShapeChange(t: pauses.recordingTime(change.t), shape: change.shape)
+            if let last = kept.shapeChanges.last, last.t == moved.t {
+                kept.shapeChanges[kept.shapeChanges.count - 1] = moved
+            } else {
+                kept.shapeChanges.append(moved)
+            }
+        }
+        return track(from: kept, start: pauses.recordingTime(start), duration: duration)
+    }
+
     nonisolated static func track(from raw: RawTrack, start: Double, duration: Double) -> CursorTrack {
         let end = max(duration, 0)
         var track = CursorTrack()

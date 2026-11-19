@@ -409,15 +409,15 @@ enum VideoRenderer {
         }
         let cameraOffset = CMTime(seconds: doc.recordingInfo?.cameraOffset ?? 0, preferredTimescale: 600)
 
-        // Son : une piste par piste de la vidéo, sauf celles dont le volume est à zéro.
-        var audioTracks: [(index: Int, track: AVMutableCompositionTrack, volume: Double)] = []
+        // Son : une piste par bande son, sauf celles dont le volume est à zéro.
+        var audioTracks: [(source: Soundtrack, track: AVMutableCompositionTrack, volume: Double)] = []
         if !doc.muted {
-            for index in video.audioTracks.indices {
-                let volume = doc.audioVolume(forTrack: index)
+            for soundtrack in doc.soundtracks {
+                let volume = doc.audioVolume(for: soundtrack)
                 guard volume > 0.001,
                       let track = composition.addMutableTrack(withMediaType: .audio,
                                                               preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
-                audioTracks.append((index, track, volume))
+                audioTracks.append((soundtrack, track, volume))
             }
         }
 
@@ -427,11 +427,14 @@ enum VideoRenderer {
                                     end: CMTime(seconds: min(clip.end, video.duration), preferredTimescale: 600))
             try videoTrack.insertTimeRange(range, of: video.videoTrack, at: cursor)
             for audio in audioTracks {
-                // Une piste son peut commencer un peu après la vidéo ou finir un peu avant : on prend ce qu'elle a.
-                let available = range.intersection(video.audioTimeRanges[audio.index])
+                // Le fichier de la bande son commence `offset` après la vidéo ; il peut aussi finir un peu
+                // avant elle : on prend ce qu'il a.
+                let offset = CMTime(seconds: audio.source.offset, preferredTimescale: 48_000)
+                let wanted = CMTimeRange(start: range.start - offset, duration: range.duration)
+                let available = wanted.intersection(audio.source.timeRange)
                 if available.duration > .zero {
-                    try audio.track.insertTimeRange(available, of: video.audioTracks[audio.index],
-                                                    at: cursor + (available.start - range.start))
+                    try audio.track.insertTimeRange(available, of: audio.source.track,
+                                                    at: cursor + (available.start - wanted.start))
                 }
             }
             if let cameraTrack, let camera = doc.camera {

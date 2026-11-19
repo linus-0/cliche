@@ -16,6 +16,14 @@ final class CursorJournal {
         /// Début et fin d'une pause de l'enregistrement.
         case pause(Double)
         case resume(Double)
+        /// Instant du premier échantillon d'un fichier enregistré à côté de l'écran (son, caméra).
+        case mediaStart(MediaStart)
+    }
+
+    struct MediaStart: Codable, Equatable {
+        /// Nom du fichier (voir `RecordingFiles`).
+        var file: String
+        var time: Double
     }
 
     /// Délai entre deux écritures sur le disque : c'est au plus ce qu'un plantage fait perdre.
@@ -58,6 +66,10 @@ final class CursorJournal {
         /// Pauses terminées, et début de la pause en cours si l'enregistrement s'est arrêté pendant une pause.
         var pauses: [RecordingPause] = []
         var openPause: Double?
+        /// Instant du premier échantillon de chaque fichier annexe, par nom de fichier.
+        var mediaStarts: [String: Double] = [:]
+
+        var timeline: PauseTimeline { PauseTimeline(pauses: pauses, open: openPause) }
     }
 
     /// Relit un journal. Une ligne illisible (écriture interrompue en plein milieu) est ignorée.
@@ -79,6 +91,8 @@ final class CursorJournal {
                     contents.pauses.append(RecordingPause(start: start, end: time))
                 }
                 contents.openPause = nil
+            case .mediaStart(let start):
+                if contents.mediaStarts[start.file] == nil { contents.mediaStarts[start.file] = start.time }
             }
         }
         return contents
