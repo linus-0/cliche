@@ -1,0 +1,54 @@
+# Compile Cliché et lance les tests à chaque modification poussée sur GitHub.
+# Le dépôt est privé : chaque exécution consomme des minutes GitHub Actions (machines macOS).
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+# Un nouveau push sur la même branche annule l'exécution précédente, devenue inutile.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Compilation et tests
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version des outils
+        run: |
+          sw_vers
+          swift --version
+
+      # Garde les fichiers compilés d'une exécution à l'autre : seul ce qui a changé est recompilé.
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ hashFiles('Package.swift') }}-
+
+      - name: Compilation
+        run: |
+          set -o pipefail
+          if ! swift build --build-tests 2>&1 | tee build.log; then
+            echo "=== ERREURS DE COMPILATION ==="
+            grep -E "error:" build.log | sort -u | head -150
+            exit 1
+          fi
+          echo "=== AVERTISSEMENTS ==="
+          grep -E "warning:" build.log | grep -v "\.build/" | sort -u | head -60 || true
+
+      - name: Tests
+        run: |
+          set -o pipefail
+          if ! ./test.sh 2>&1 | tee test.log; then
+            echo "=== TESTS EN ÉCHEC ==="
+            grep -E "error:|failed|recorded an issue" test.log | sort -u | head -150
+            exit 1
+          fi
