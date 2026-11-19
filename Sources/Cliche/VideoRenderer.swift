@@ -23,17 +23,48 @@ struct VideoRenderPlan {
         let orientation: CGImagePropertyOrientation?
     }
 
+    /// Un calque visible pendant un passage de la vidéo (instants de la vidéo d'origine ; nil : sans limite).
+    struct TimedLayer {
+        let image: CIImage
+        var start: Double?
+        var end: Double?
+
+        func isVisible(at time: Double) -> Bool {
+            if let start, time < start { return false }
+            if let end, time >= end { return false }
+            return true
+        }
+    }
+
+    /// Zone floutée ou pixellisée : son masque, sa force (rayon du flou ou côté des carreaux, en pixels
+    /// de la composition), et le passage pendant lequel elle s'applique.
+    struct RegionLayer {
+        let mask: CIImage
+        let strength: CGFloat
+        var start: Double?
+        var end: Double?
+
+        func isVisible(at time: Double) -> Bool {
+            if let start, time < start { return false }
+            if let end, time >= end { return false }
+            return true
+        }
+    }
+
     let renderSize: CGSize
     /// Zone gardée de la vidéo, en pixels de l'image orientée (origine en haut à gauche).
     let crop: CGRect
     /// Position de la vidéo dans la composition, repère Core Image (origine en bas à gauche).
     let imageRectCI: CGRect
     let underlay: CIImage
-    let overlay: CIImage
+    /// Ce qui se pose par-dessus la vidéo, de bas en haut : l'assombrissement du focus, puis les annotations.
+    let overlays: [TimedLayer]
     let roundMask: CIImage
-    /// Zones floutées et pixellisées, regroupées par force : un masque et un rayon (ou un côté de carreau) chacune.
-    let blurs: [(mask: CIImage, radius: CGFloat)]
-    let pixels: [(mask: CIImage, size: CGFloat)]
+    /// Zones floutées et pixellisées. Celles qui valent pour toute la vidéo sont regroupées par force.
+    let blurs: [RegionLayer]
+    let pixels: [RegionLayer]
+    /// Vidéo sans montage (ni coupes ni vitesses) : instant de la vidéo d'origine où commence la vidéo exportée.
+    let sourceStart: Double
     let orientation: CGImagePropertyOrientation?
     let orientedSize: CGSize
     /// Zooms et curseur d'un enregistrement d'écran (nil pour une vidéo importée).
@@ -54,23 +85,42 @@ struct VideoRenderPlan {
         let sx = CGFloat(outW) / layout.size.width
         let sy = CGFloat(outH) / layout.size.height
 
-        func layer(_ draw: (CGContext) -> Void) -> CIImage? {
-            guard let ctx = CGContext(data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: 0,
+        /// Dessine un calque. `box` : la partie de la composition à préparer, en pixels de mise en page
+        /// (origine en haut à gauche) ; nil : tout. `detail` : finesse du dessin (2 = deux fois plus de
+        /// pixels que la composition, pour un calque qui sera agrandi pendant un zoom).
+        func layer(in box: CGRect? = nil, detail: CGFloat = 1, _ draw: (CGContext) -> Void) -> CIImage? {
+            let kx = sx * detail
+            let ky = sy * detail
+            let area = (box ?? CGRect(origin: .zero, size: layout.size)).intersection(CGRect(origin: .zero, size: layout.size))
+            guard !area.isNull, area.width > 0, area.height > 0 else { return nil }
+            // Bords du calque, en pixels entiers du dessin (à un millième près, pour ne pas ajouter une
+            // rangée de pixels à cause d'une erreur d'arrondi).
+            let left = (area.minX * kx + 0.001).rounded(.down)
+            let top = (area.minY * ky + 0.001).rounded(.down)
+            let width = Int((area.maxX * kx - 0.001).rounded(.up) - left)
+            let height = Int((area.maxY * ky - 0.001).rounded(.up) - top)
+            guard width > 0, height > 0,
+                  let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-            ctx.translateBy(x: 0, y: CGFloat(outH))
+            ctx.translateBy(x: 0, y: CGFloat(height))
             ctx.scaleBy(x: 1, y: -1)
-            ctx.scaleBy(x: sx, y: sy)
+            ctx.translateBy(x: -left, y: -top)
+            ctx.scaleBy(x: kx, y: ky)
             ctx.interpolationQuality = .high
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
             draw(ctx)
             NSGraphicsContext.restoreGraphicsState()
-            return ctx.makeImage().map { CIImage(cgImage: $0) }
+            guard let image = ctx.makeImage() else { return nil }
+            // Remis à l'échelle et à sa place dans la composition (repère Core Image : origine en bas à gauche).
+            return CIImage(cgImage: image)
+                .transformed(by: CGAffineTransform(scaleX: 1 / detail, y: 1 / detail))
+                .transformed(by: CGAffineTransform(translationX: left / detail,
+                                                   y: CGFloat(outH) - (top + CGFloat(height)) / detail))
         }
 
         guard let underlay = layer({ Renderer.drawVideoUnderlay(doc, layout: layout, in: $0) }),
-              let overlay = layer({ Renderer.drawVideoOverlay(doc, layout: layout, in: $0) }),
               let roundMask = layer({ Renderer.drawMask(doc, layout: layout, in: $0) }) else { return nil }
 
         let r = layout.imageRect
@@ -80,19 +130,74 @@ struct VideoRenderPlan {
                             height: r.height * sy)
         let crop = doc.cropRect
         let frameScale = rectCI.width / max(crop.width, 1)
+        let annotations = doc.annotations
+        let s = doc.pixelScale
 
-        /// Un masque par force utilisée (S, M, L, XL) pour les zones de ce genre.
-        func regionMasks(_ kind: Tool) -> [(level: Int, mask: CIImage)] {
-            let levels = Set(doc.annotations.filter { $0.kind == kind }.map { Metrics.level($0.size) }).sorted()
-            return levels.compactMap { level in
-                layer({ Renderer.drawMask(doc, layout: layout, in: $0) { $0.kind == kind && Metrics.level($0.size) == level } })
-                    .map { (level, $0) }
+        // Pendant un zoom, les annotations grossissent avec l'image : on les prépare plus finement pour
+        // qu'elles restent nettes (dans la limite d'une douzaine de millions de pixels par calque).
+        var detail: CGFloat = 1
+        if let edit = doc.recording?.edit, edit.zoom.enabled, let strongest = edit.segments.map(\.scale).max(), strongest > 1.05 {
+            let room = (12_000_000 / CGFloat(outW * outH)).squareRoot()
+            detail = max(1, min(CGFloat(strongest), 2, room))
+        }
+
+        // Par-dessus la vidéo, de bas en haut : l'assombrissement du focus, puis les annotations.
+        var overlays: [TimedLayer] = []
+        let focus = annotations.filter { $0.kind == .focus && $0.rect.width != 0 && $0.rect.height != 0 }
+        for epoch in Annotation.epochs(of: focus) {
+            if let image = layer({ Renderer.drawVideoFocus(epoch.visible, doc: doc, layout: layout, in: $0) }) {
+                overlays.append(TimedLayer(image: image, start: epoch.start, end: epoch.end))
             }
         }
-        let blurs = regionMasks(.blur).map { (mask: $0.mask, radius: Metrics.blurRadius($0.level) * doc.pixelScale * frameScale) }
-        let pixels = regionMasks(.pixelate).map {
-            (mask: $0.mask, size: max(2, Metrics.pixelSize($0.level) * doc.pixelScale * frameScale))
+        // Les annotations visibles pendant toute la vidéo sont dessinées ensemble ; celles qui ne valent que
+        // pour un passage ont chacune leur calque, à leur place dans la pile.
+        var run: [Annotation] = []
+        func flushRun() {
+            guard !run.isEmpty else { return }
+            if let image = layer(detail: detail, { Renderer.drawVideoAnnotations(run, doc: doc, layout: layout, in: $0) }) {
+                overlays.append(TimedLayer(image: image, start: nil, end: nil))
+            }
+            run = []
         }
+        for annotation in annotations where !annotation.kind.isRegion {
+            guard annotation.isTimed else {
+                run.append(annotation)
+                continue
+            }
+            flushRun()
+            // Seulement la partie de l'image qu'elle occupe (avec de la marge pour son ombre).
+            let box = Renderer.bounds(of: annotation, scale: s)
+                .offsetBy(dx: r.minX, dy: r.minY)
+                .insetBy(dx: -40 * s, dy: -40 * s)
+            if let image = layer(in: box, detail: detail, { Renderer.drawVideoAnnotations([annotation], doc: doc, layout: layout, in: $0) }) {
+                overlays.append(TimedLayer(image: image, start: annotation.start, end: annotation.end))
+            }
+        }
+        flushRun()
+
+        /// Zones floutées ou pixellisées : un masque par force (S, M, L, XL) pour celles qui valent pour toute
+        /// la vidéo, un masque chacune pour celles qui ne valent que pour un passage.
+        func regions(_ kind: Tool, strength: (Int) -> CGFloat) -> [RegionLayer] {
+            let matching = annotations.filter { $0.kind == kind }
+            var result: [RegionLayer] = []
+            let levels = Set(matching.filter { !$0.isTimed }.map { Metrics.level($0.size) }).sorted()
+            for level in levels {
+                let mask = layer { Renderer.drawMask(doc, layout: layout, in: $0) {
+                    $0.kind == kind && !$0.isTimed && Metrics.level($0.size) == level
+                } }
+                if let mask { result.append(RegionLayer(mask: mask, strength: strength(level), start: nil, end: nil)) }
+            }
+            for annotation in matching where annotation.isTimed {
+                let mask = layer { Renderer.drawMask(doc, layout: layout, in: $0) { $0.id == annotation.id } }
+                if let mask {
+                    result.append(RegionLayer(mask: mask, strength: strength(Metrics.level(annotation.size)),
+                                              start: annotation.start, end: annotation.end))
+                }
+            }
+            return result
+        }
+        let blurs = regions(.blur) { Metrics.blurRadius($0) * s * frameScale }
+        let pixels = regions(.pixelate) { max(2, Metrics.pixelSize($0) * s * frameScale) }
         var motion: RecordingMotion?
         if let state = doc.recording, let info = doc.recordingInfo {
             motion = RecordingMotion.make(edit: state.edit, track: state.track, duration: state.duration, info: info,
@@ -139,10 +244,11 @@ struct VideoRenderPlan {
                                crop: crop,
                                imageRectCI: rectCI,
                                underlay: underlay,
-                               overlay: overlay,
+                               overlays: overlays,
                                roundMask: roundMask,
                                blurs: blurs,
                                pixels: pixels,
+                               sourceStart: doc.recording == nil ? max(0, min(doc.trimStart, video.duration)) : 0,
                                orientation: video.orientation,
                                orientedSize: video.orientedSize,
                                motion: motion,
@@ -165,7 +271,7 @@ struct VideoRenderPlan {
 
         // Zone de la vidéo affichée à cet instant : tout le recadrage, ou une partie pendant un zoom.
         var region = crop
-        var sourceTime = 0.0
+        var sourceTime = sourceStart + outputTime
         var viewport = CGRect(x: 0, y: 0, width: 1, height: 1)
         if let motion {
             sourceTime = motion.timeline.sourceTime(output: outputTime)
@@ -188,32 +294,57 @@ struct VideoRenderPlan {
                                     pointSize: motion.pointScale * imageRectCI.width / region.width)
         }
 
+        // Les annotations sont attachées à ce que montre la vidéo : pendant un zoom, elles grossissent et
+        // se déplacent avec l'image (un flou reste sur ce qu'il cache, une flèche sur ce qu'elle montre).
+        // `toZoom` envoie la partie de la vidéo visible à cet instant sur toute la place de la vidéo.
+        let isZoomed = viewport.width < 0.999 || viewport.height < 0.999
+        var toZoom = CGAffineTransform.identity
+        var magnification: CGFloat = 1
+        if isZoomed {
+            let visible = CGRect(x: imageRectCI.minX + viewport.minX * imageRectCI.width,
+                                 y: imageRectCI.minY + (1 - viewport.maxY) * imageRectCI.height,
+                                 width: max(viewport.width * imageRectCI.width, 1),
+                                 height: max(viewport.height * imageRectCI.height, 1))
+            magnification = imageRectCI.width / visible.width
+            toZoom = CGAffineTransform(translationX: -visible.minX, y: -visible.minY)
+                .concatenating(CGAffineTransform(scaleX: imageRectCI.width / visible.width,
+                                                 y: imageRectCI.height / visible.height))
+                .concatenating(CGAffineTransform(translationX: imageRectCI.minX, y: imageRectCI.minY))
+        }
+        /// Un calque préparé pour la vidéo entière, mis à la place qu'il occupe à cet instant.
+        func placed(_ layer: CIImage) -> CIImage {
+            isZoomed ? layer.transformed(by: toZoom).cropped(to: imageRectCI) : layer
+        }
+
         // Les zones masquées partent toutes de l'image d'origine : deux zones qui se recouvrent
         // ne se floutent pas l'une l'autre.
         let original = frame
-        for blur in blurs {
-            let blurred = original.clampedToExtent().applyingGaussianBlur(sigma: blur.radius).cropped(to: imageRectCI)
+        for blur in blurs where blur.isVisible(at: sourceTime) {
+            let blurred = original.clampedToExtent().applyingGaussianBlur(sigma: blur.strength * magnification)
+                .cropped(to: imageRectCI)
             frame = blurred.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: frame,
-                kCIInputMaskImageKey: blur.mask
+                kCIInputMaskImageKey: placed(blur.mask)
             ]).cropped(to: imageRectCI)
         }
-        for pixel in pixels {
+        for pixel in pixels where pixel.isVisible(at: sourceTime) {
             let pixelated = original.clampedToExtent().applyingFilter("CIPixellate", parameters: [
-                kCIInputScaleKey: pixel.size,
+                kCIInputScaleKey: pixel.strength * magnification,
                 kCIInputCenterKey: CIVector(x: imageRectCI.minX, y: imageRectCI.maxY)
             ]).cropped(to: imageRectCI)
             frame = pixelated.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: frame,
-                kCIInputMaskImageKey: pixel.mask
+                kCIInputMaskImageKey: placed(pixel.mask)
             ]).cropped(to: imageRectCI)
         }
 
-        let framed = frame.applyingFilter("CIBlendWithMask", parameters: [
+        var result = frame.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: underlay,
             kCIInputMaskImageKey: roundMask
         ])
-        var result = overlay.composited(over: framed)
+        for overlay in overlays where overlay.isVisible(at: sourceTime) {
+            result = placed(overlay.image).composited(over: result)
+        }
         if let camera, let cameraFrame {
             result = Self.addCamera(cameraFrame, with: camera, over: result)
         }

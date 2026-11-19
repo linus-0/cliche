@@ -201,10 +201,53 @@ struct Annotation: Identifiable, Equatable, Codable {
     var filled: Bool
     var text: String = ""
     var number: Int = 0
+    /// Sur une vidéo : instants entre lesquels l'annotation est visible, en secondes de la vidéo d'origine
+    /// (avant coupes et changements de vitesse). nil : depuis le début / jusqu'à la fin.
+    var start: Double?
+    var end: Double?
 
     mutating func translate(dx: CGFloat, dy: CGFloat) {
         rect = rect.offsetBy(dx: dx, dy: dy)
         points = points.map { $0.offsetBy(dx: dx, dy: dy) }
+    }
+
+    /// Vrai si l'annotation n'est visible que pendant un passage de la vidéo.
+    var isTimed: Bool { start != nil || end != nil }
+
+    /// Vrai si l'annotation est visible à l'instant `time` de la vidéo d'origine.
+    func isVisible(at time: Double) -> Bool {
+        if let start, time < start { return false }
+        if let end, time >= end { return false }
+        return true
+    }
+
+    /// Plus court passage pendant lequel une annotation peut être visible, en secondes.
+    static let minimumDuration = 0.1
+
+    /// Passages pendant lesquels l'ensemble des annotations visibles ne change pas, avec cet ensemble
+    /// (les passages où aucune n'est visible sont omis). Sans annotation limitée dans le temps : un seul
+    /// passage, toute la vidéo.
+    static func epochs(of annotations: [Annotation]) -> [(start: Double?, end: Double?, visible: [Annotation])] {
+        guard !annotations.isEmpty else { return [] }
+        let times = Set(annotations.flatMap { [$0.start, $0.end].compactMap { $0 } }).sorted()
+        guard !times.isEmpty else { return [(nil, nil, annotations)] }
+        let bounds: [Double?] = [nil] + times.map { Optional($0) } + [nil]
+        var result: [(start: Double?, end: Double?, visible: [Annotation])] = []
+        for index in 0..<(bounds.count - 1) {
+            let start = bounds[index]
+            let end = bounds[index + 1]
+            // Un instant pris à l'intérieur du passage.
+            let sample: Double
+            switch (start, end) {
+            case (let start?, let end?): sample = (start + end) / 2
+            case (let start?, nil): sample = start + 1
+            case (nil, let end?): sample = end - 1
+            case (nil, nil): sample = 0
+            }
+            let visible = annotations.filter { $0.isVisible(at: sample) }
+            if !visible.isEmpty { result.append((start, end, visible)) }
+        }
+        return result
     }
 }
 

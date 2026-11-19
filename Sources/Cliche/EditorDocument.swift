@@ -561,14 +561,68 @@ final class EditorDocument: ObservableObject {
     }
 
     /// Annotation la plus haute sous le point (les zones focus/flou passent en dernier).
+    /// Sur une vidéo, seules comptent celles qui sont visibles à l'instant affiché.
     func hitTest(_ point: CGPoint, tolerance: CGFloat) -> Annotation? {
-        for a in annotations.reversed() where !a.kind.isRegion {
+        for a in annotations.reversed() where !a.kind.isRegion && isShown(a) {
             if Renderer.hits(a, point, tolerance: tolerance, scale: pixelScale) { return a }
         }
-        for a in annotations.reversed() where a.kind.isRegion {
+        for a in annotations.reversed() where a.kind.isRegion && isShown(a) {
             if Renderer.hits(a, point, tolerance: tolerance, scale: pixelScale) { return a }
         }
         return nil
+    }
+
+    // MARK: - Annotations limitées à un passage de la vidéo
+
+    /// Vrai si l'annotation se voit sur l'image affichée : toujours pour une image ; pour une vidéo,
+    /// si l'instant affiché tombe dans le passage où elle est visible.
+    func isShown(_ annotation: Annotation) -> Bool {
+        video == nil || annotation.isVisible(at: currentTime)
+    }
+
+    /// Les annotations à dessiner sur l'image affichée.
+    var shownAnnotations: [Annotation] {
+        video == nil ? annotations : annotations.filter { $0.isVisible(at: currentTime) }
+    }
+
+    /// Limite l'annotation à un passage de la vidéo (instants de la vidéo d'origine) ; nil : pas de limite
+    /// de ce côté. Le passage fait toujours au moins un dixième de seconde.
+    /// `continuous` : réglage en cours de glissement, dont les étapes ne font qu'une seule annulation.
+    func setTiming(of id: UUID, start: Double?, end: Double?, continuous: Bool = false) {
+        guard let video, let position = index(of: id) else { return }
+        var from = start.map { max(0, min($0, video.duration - Annotation.minimumDuration)) }
+        var to = end.map { max(Annotation.minimumDuration, min($0, video.duration)) }
+        // Tout au début ou tout à la fin : autant ne pas mettre de limite de ce côté.
+        if let value = from, value <= 0.001 { from = nil }
+        if let value = to, value >= video.duration - 0.001 { to = nil }
+        if let first = from, let last = to, last - first < Annotation.minimumDuration {
+            to = min(first + Annotation.minimumDuration, video.duration)
+        }
+        guard annotations[position].start != from || annotations[position].end != to else { return }
+        if continuous {
+            pushUndo(grouping: "passage-\(id.uuidString)")
+        } else {
+            pushUndo()
+        }
+        annotations[position].start = from
+        annotations[position].end = to
+    }
+
+    /// L'annotation sélectionnée apparaît (ou disparaît) à l'instant affiché.
+    func setSelectedStartHere() {
+        guard let selected else { return }
+        setTiming(of: selected.id, start: currentTime, end: selected.end.map { max($0, currentTime + Annotation.minimumDuration) })
+    }
+
+    func setSelectedEndHere() {
+        guard let selected else { return }
+        setTiming(of: selected.id, start: selected.start.map { min($0, currentTime - Annotation.minimumDuration) }, end: currentTime)
+    }
+
+    /// L'annotation sélectionnée redevient visible pendant toute la vidéo.
+    func clearSelectedTiming() {
+        guard let selected else { return }
+        setTiming(of: selected.id, start: nil, end: nil)
     }
 
     // MARK: - Historique

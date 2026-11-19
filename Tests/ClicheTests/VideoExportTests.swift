@@ -397,3 +397,188 @@ func makeSoundtrack(at url: URL, frequency: Double, start: Double = 100, duratio
     #expect(stripped.audio == AudioSettings() && stripped.camera == CameraSettings())
     #expect(stripped.clips == edit.clips && stripped.zoom == edit.zoom)
 }
+
+// MARK: - Annotations sur une vidéo
+
+/// Vrai si le pixel est presque noir (un cache opaque).
+private func isDark(_ image: CGImage, _ x: Int, _ y: Int) -> Bool {
+    pixel(image, x, y).prefix(3).allSatisfy { $0 < 60 }
+}
+
+private func redaction(_ rect: CGRect, start: Double? = nil, end: Double? = nil) -> Annotation {
+    Annotation(kind: .redact, rect: rect, color: RGBA.redaction, size: 1, filled: false, start: start, end: end)
+}
+
+@Test func passagesOuLesAnnotationsSontVisibles() {
+    let always = Annotation(kind: .focus, rect: CGRect(x: 0, y: 0, width: 10, height: 10), color: RGBA(hex: 0), size: 1, filled: false)
+    var middle = always
+    middle.id = UUID()
+    middle.start = 2
+    middle.end = 5
+    var late = always
+    late.id = UUID()
+    late.start = 4
+
+    #expect(always.isVisible(at: 0) && always.isVisible(at: 1000) && !always.isTimed)
+    #expect(!middle.isVisible(at: 1.99) && middle.isVisible(at: 2) && middle.isVisible(at: 4.99) && !middle.isVisible(at: 5))
+    #expect(late.isTimed && !late.isVisible(at: 3) && late.isVisible(at: 400))
+
+    #expect(Annotation.epochs(of: []).isEmpty)
+    let single = Annotation.epochs(of: [always])
+    #expect(single.count == 1 && single.first?.start == nil && single.first?.end == nil)
+
+    // Trois annotations : avant 2 s une seule, de 2 à 4 s deux, de 4 à 5 s trois, puis deux.
+    let epochs = Annotation.epochs(of: [always, middle, late])
+    #expect(epochs.map { $0.visible.count } == [1, 2, 3, 2])
+    #expect(epochs.map { $0.start } == [nil, 2, 4, 5])
+    #expect(epochs.map { $0.end } == [2, 4, 5, nil])
+    #expect(epochs.last?.visible.map(\.id) == [always.id, late.id])
+    // Les passages où rien n'est visible sont omis.
+    let alone = Annotation.epochs(of: [middle])
+    #expect(alone.count == 1 && alone.first?.start == 2 && alone.first?.end == 5)
+}
+
+@MainActor
+@Test func annotationVisibleSeulementPendantSonPassage() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (defaults, suite) = scratchDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let gray = CGColor(srgbRed: 0.75, green: 0.75, blue: 0.75, alpha: 1)
+    let source = folder.appendingPathComponent("source.mov")
+    try await makeMovie(at: source, frames: 60, picture: makeImage(width: 320, height: 200, fill: gray))
+    let (video, first) = try await VideoSource.load(url: source)
+    let doc = EditorDocument(image: first, pixelScale: 1, video: video, defaults: defaults)
+    doc.trimEnd = video.duration
+    plainStyle(doc, padding: 0, background: .solid(RGBA(hex: 0x000000)))
+
+    // Un cache en haut à gauche, de 0,8 à 1,4 s ; un autre en bas à droite, pendant toute la vidéo ;
+    // et un flou limité dans le temps, pour passer aussi par ce chemin-là.
+    let timed = redaction(CGRect(x: 20, y: 20, width: 100, height: 80), start: 0.8, end: 1.4)
+    doc.annotations = [
+        timed,
+        redaction(CGRect(x: 220, y: 120, width: 80, height: 60)),
+        Annotation(kind: .blur, rect: CGRect(x: 150, y: 20, width: 60, height: 40), color: RGBA(hex: 0), size: 2, filled: false, start: 0.2, end: 1)
+    ]
+
+    // Dans l'éditeur aussi, l'annotation ne se voit (et ne s'attrape) que pendant son passage.
+    doc.seek(to: 0.4)
+    #expect(!doc.isShown(timed) && doc.shownAnnotations.count == 2)
+    #expect(doc.hitTest(CGPoint(x: 70, y: 60), tolerance: 2) == nil)
+    doc.seek(to: 1.1)
+    #expect(doc.isShown(timed) && doc.shownAnnotations.count == 2) // le flou, lui, est fini
+    #expect(doc.hitTest(CGPoint(x: 70, y: 60), tolerance: 2)?.id == timed.id)
+
+    let movie = folder.appendingPathComponent("export.mp4")
+    let failure = await exportMovie(doc, to: movie)
+    #expect(failure == nil, "export en échec : \(failure?.localizedDescription ?? "")")
+    let before = try await frame(of: movie, at: 0.4)
+    let during = try await frame(of: movie, at: 1.1)
+    let after = try await frame(of: movie, at: 1.7)
+    #expect(!isDark(before, 70, 60) && isDark(during, 70, 60) && !isDark(after, 70, 60),
+            "cache limité : \(pixel(before, 70, 60)) \(pixel(during, 70, 60)) \(pixel(after, 70, 60))")
+    #expect(isDark(before, 260, 150) && isDark(during, 260, 150) && isDark(after, 260, 150))
+    #expect(!isDark(during, 180, 100))
+
+    // Début de la vidéo raccourci : le passage reste calé sur la vidéo d'origine (0,8 s devient 0,3 s).
+    doc.trimStart = 0.5
+    let trimmed = folder.appendingPathComponent("raccourcie.mp4")
+    #expect(await exportMovie(doc, to: trimmed) == nil)
+    let shifted = try await frame(of: trimmed, at: 0.6)
+    let gone = try await frame(of: trimmed, at: 1.2)
+    #expect(isDark(shifted, 70, 60) && !isDark(gone, 70, 60), "\(pixel(shifted, 70, 60)) \(pixel(gone, 70, 60))")
+}
+
+@MainActor
+@Test func passageDUneAnnotationRegleDepuisLEditeur() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (defaults, suite) = scratchDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let source = folder.appendingPathComponent("source.mov")
+    try await makeMovie(at: source, frames: 60)
+    let (video, first) = try await VideoSource.load(url: source)
+    let doc = EditorDocument(image: first, pixelScale: 1, video: video, defaults: defaults)
+    let annotation = redaction(CGRect(x: 20, y: 20, width: 100, height: 80))
+    doc.annotations = [annotation]
+    doc.selectedID = annotation.id
+
+    // « Apparaît ici », puis « disparaît ici ».
+    doc.seek(to: 0.8)
+    doc.setSelectedStartHere()
+    #expect(doc.annotations[0].start == 0.8 && doc.annotations[0].end == nil)
+    doc.seek(to: 1.4)
+    doc.setSelectedEndHere()
+    #expect(doc.annotations[0].start == 0.8 && doc.annotations[0].end == 1.4)
+    // Une fin placée avant le début repousse le début : le passage garde au moins un dixième de seconde.
+    doc.seek(to: 0.5)
+    doc.setSelectedEndHere()
+    #expect(abs((doc.annotations[0].end ?? -1) - 0.5) < 0.0001)
+    #expect(abs((doc.annotations[0].start ?? -1) - 0.4) < 0.0001)
+    // Tout au début et tout à la fin : pas de limite.
+    doc.setTiming(of: annotation.id, start: 0, end: video.duration)
+    #expect(!doc.annotations[0].isTimed)
+    doc.setTiming(of: annotation.id, start: 1, end: 1.02)
+    #expect(doc.annotations[0].start == 1 && abs((doc.annotations[0].end ?? 0) - 1.1) < 0.0001)
+    doc.clearSelectedTiming()
+    #expect(!doc.annotations[0].isTimed)
+    // Chaque réglage s'annule.
+    doc.undo()
+    #expect(doc.annotations[0].isTimed)
+
+    // Le passage est gardé avec l'annotation (historique, montage enregistré).
+    var saved = annotation
+    saved.start = 1.5
+    saved.end = 3
+    let reread = try JSONDecoder().decode(Annotation.self, from: JSONEncoder().encode(saved))
+    #expect(reread == saved)
+    // Une annotation enregistrée avant cette version n'a pas de passage : elle se relit sans.
+    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+    object["start"] = nil
+    object["end"] = nil
+    let old = try JSONDecoder().decode(Annotation.self, from: JSONSerialization.data(withJSONObject: object))
+    #expect(!old.isTimed && old.rect == saved.rect)
+}
+
+@MainActor
+@Test func annotationsQuiSuiventLeZoom() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (defaults, suite) = scratchDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let gray = CGColor(srgbRed: 0.75, green: 0.75, blue: 0.75, alpha: 1)
+    let source = folder.appendingPathComponent(RecordingFiles.video)
+    try await makeMovie(at: source, frames: 60, picture: makeImage(width: 320, height: 200, fill: gray))
+    let (video, first) = try await VideoSource.load(url: source)
+
+    // Un zoom ×2 sur le quart en haut à gauche, de 0,3 à 1,7 s.
+    var edit = RecordingEdit()
+    edit.zoom.easeIn = 0.2
+    edit.zoom.easeOut = 0.2
+    edit.segments = [ZoomSegment(start: 0.3, end: 1.7, scale: 2, followsCursor: false, centerX: 0.25, centerY: 0.25)]
+    let doc = EditorDocument(video: video, firstFrame: first, info: recordingInfo(duration: video.duration),
+                             track: .empty, folder: nil, edit: edit, defaults: defaults)
+    plainStyle(doc, padding: 0, background: .solid(RGBA(hex: 0x000000)))
+    // Un cache posé sur la vidéo d'origine en (40 ; 20), de 40 × 30 pixels, et un flou à côté.
+    doc.annotations = [
+        redaction(CGRect(x: 40, y: 20, width: 40, height: 30)),
+        Annotation(kind: .blur, rect: CGRect(x: 100, y: 20, width: 40, height: 30), color: RGBA(hex: 0), size: 1, filled: false)
+    ]
+
+    let movie = folder.appendingPathComponent("export.mp4")
+    let failure = await exportMovie(doc, to: movie)
+    #expect(failure == nil, "export en échec : \(failure?.localizedDescription ?? "")")
+    // Avant le zoom : le cache est là où on l'a posé.
+    let plain = try await frame(of: movie, at: 0.1)
+    #expect(isDark(plain, 60, 35) && !isDark(plain, 120, 70), "\(pixel(plain, 60, 35)) \(pixel(plain, 120, 70))")
+    // Pendant le zoom, l'image est deux fois plus grande : le cache aussi, et il a bougé avec elle
+    // (il couvre maintenant de 80 à 160 en largeur, de 40 à 100 en hauteur).
+    let zoomed = try await frame(of: movie, at: 1.0)
+    #expect(isDark(zoomed, 120, 70) && isDark(zoomed, 90, 50) && isDark(zoomed, 150, 90),
+            "cache agrandi : \(pixel(zoomed, 120, 70)) \(pixel(zoomed, 90, 50)) \(pixel(zoomed, 150, 90))")
+    #expect(!isDark(zoomed, 50, 25) && !isDark(zoomed, 200, 70) && !isDark(zoomed, 120, 130),
+            "hors du cache : \(pixel(zoomed, 50, 25)) \(pixel(zoomed, 200, 70)) \(pixel(zoomed, 120, 130))")
+}

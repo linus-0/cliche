@@ -45,7 +45,7 @@ enum Renderer {
         // Annotations au-dessus (elles peuvent déborder sur le fond).
         ctx.saveGState()
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
-        for a in doc.annotations where !a.kind.isRegion && a.id != hiddenID {
+        for a in doc.shownAnnotations where !a.kind.isRegion && a.id != hiddenID {
             drawOverlay(a, s: s, in: ctx)
         }
         ctx.restoreGState()
@@ -79,21 +79,25 @@ enum Renderer {
         ctx.restoreGState()
     }
 
-    /// Ce qui se dessine par-dessus la vidéo : assombrissement du focus et annotations.
-    static func drawVideoOverlay(_ doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext) {
+    /// Assombrissement du focus tel qu'il se pose sur la vidéo (limité au cadre arrondi), pour les zones
+    /// de focus `annotations`.
+    static func drawVideoFocus(_ annotations: [Annotation], doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext) {
         let s = doc.pixelScale
         let imageRect = layout.imageRect
         ctx.saveGState()
         ctx.addPath(roundedRectPath(imageRect, radius: CGFloat(doc.cornerRadius) * s))
         ctx.clip()
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
-        drawFocus(doc, in: ctx, s: s)
+        drawFocus(doc, in: ctx, s: s, annotations: annotations)
         ctx.restoreGState()
+    }
 
+    /// Les annotations `annotations` posées par-dessus la vidéo, dans l'ordre donné.
+    static func drawVideoAnnotations(_ annotations: [Annotation], doc: EditorDocument, layout: CanvasLayout, in ctx: CGContext) {
         ctx.saveGState()
-        ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
-        for a in doc.annotations where !a.kind.isRegion {
-            drawOverlay(a, s: s, in: ctx)
+        ctx.translateBy(x: layout.imageRect.minX, y: layout.imageRect.minY)
+        for a in annotations where !a.kind.isRegion {
+            drawOverlay(a, s: doc.pixelScale, in: ctx)
         }
         ctx.restoreGState()
     }
@@ -175,7 +179,7 @@ enum Renderer {
 
     static func drawRegions(_ doc: EditorDocument, in ctx: CGContext, s: CGFloat) {
         let full = CGRect(origin: .zero, size: doc.imageSize)
-        for a in doc.annotations where a.kind == .blur || a.kind == .pixelate {
+        for a in doc.shownAnnotations where a.kind == .blur || a.kind == .pixelate {
             let r = a.rect.standardized
             guard r.width > 0, r.height > 0 else { continue }
             guard let filtered = (a.kind == .blur ? doc.blurredImage(level: a.size) : doc.pixelatedImage(level: a.size))
@@ -188,8 +192,9 @@ enum Renderer {
         }
     }
 
-    static func drawFocus(_ doc: EditorDocument, in ctx: CGContext, s: CGFloat) {
-        let rects = doc.annotations.filter { $0.kind == .focus }.map { $0.rect.standardized }
+    /// `annotations` : les annotations à prendre en compte (par défaut, celles visibles sur l'image affichée).
+    static func drawFocus(_ doc: EditorDocument, in ctx: CGContext, s: CGFloat, annotations: [Annotation]? = nil) {
+        let rects = (annotations ?? doc.shownAnnotations).filter { $0.kind == .focus }.map { $0.rect.standardized }
         guard !rects.isEmpty else { return }
         ctx.saveGState()
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
