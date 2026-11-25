@@ -6,6 +6,8 @@ enum RecordingStore {
     private enum Keys {
         static let zoom = "recording.zoomSettings"
         static let cursor = "recording.cursorSettings"
+        static let camera = "recording.cameraSettings"
+        static let audio = "recording.audioSettings"
     }
 
     /// Dossier des enregistrements : celui choisi dans les Réglages, sinon `~/Movies/Cliché`.
@@ -237,22 +239,89 @@ enum RecordingStore {
     // MARK: - Réglages repris pour le prochain enregistrement
 
     static var defaultZoom: ZoomSettings {
-        get { stored(Keys.zoom) ?? ZoomSettings() }
-        set { store(newValue, Keys.zoom) }
+        get { Defaults().zoom }
+        set { Defaults().zoom = newValue }
     }
 
     static var defaultCursor: CursorSettings {
-        get { stored(Keys.cursor) ?? CursorSettings() }
-        set { store(newValue, Keys.cursor) }
+        get { Defaults().cursor }
+        set { Defaults().cursor = newValue }
     }
 
-    private static func stored<T: Decodable>(_ key: String) -> T? {
-        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    static var defaultCamera: CameraSettings {
+        get { Defaults().camera }
+        set { Defaults().camera = newValue }
     }
 
-    private static func store<T: Encodable>(_ value: T, _ key: String) {
-        if let data = try? JSONEncoder().encode(value) {
-            UserDefaults.standard.set(data, forKey: key)
+    static var defaultAudio: AudioSettings {
+        get { Defaults().audio }
+        set { Defaults().audio = newValue }
+    }
+
+    /// Les réglages de montage retenus d'un enregistrement à l'autre : zooms, curseur, pastille de la
+    /// webcam et volumes. `store` : où ils sont gardés (les tests en donnent un à eux).
+    struct Defaults {
+        var store = UserDefaults.standard
+
+        var zoom: ZoomSettings {
+            get { stored(Keys.zoom) ?? ZoomSettings() }
+            nonmutating set { save(newValue, Keys.zoom) }
+        }
+
+        var cursor: CursorSettings {
+            get { stored(Keys.cursor) ?? CursorSettings() }
+            nonmutating set { save(newValue, Keys.cursor) }
+        }
+
+        var camera: CameraSettings {
+            get { stored(Keys.camera) ?? CameraSettings() }
+            nonmutating set { save(newValue, Keys.camera) }
+        }
+
+        /// Volumes du micro et du son du Mac. Celui d'une vidéo importée n'est pas retenu : il corrige
+        /// le son de cette vidéo-là.
+        var audio: AudioSettings {
+            get {
+                var audio: AudioSettings = stored(Keys.audio) ?? AudioSettings()
+                audio.videoVolume = AudioSettings().videoVolume
+                return audio
+            }
+            nonmutating set { save(newValue, Keys.audio) }
+        }
+
+        /// Le montage d'un enregistrement tout neuf : les réglages de la dernière fois, sans zoom ni coupe.
+        var newEdit: RecordingEdit {
+            var edit = RecordingEdit(zoom: zoom, cursor: cursor)
+            edit.audio = audio
+            edit.camera = camera
+            return edit
+        }
+
+        /// Retient ce qui a changé dans les réglages entre deux états du montage. Seul ce qu'on vient de
+        /// régler est retenu : rouvrir un ancien enregistrement et y faire une coupe ne ramène pas ses
+        /// réglages d'alors comme réglages des prochains.
+        func remember(from old: RecordingEdit, to new: RecordingEdit) {
+            if new.zoom != old.zoom { zoom = new.zoom }
+            if new.cursor != old.cursor { cursor = new.cursor }
+            if new.camera != old.camera { camera = new.camera }
+            // Une bande son coupée (volume à 0) l'est pour cet enregistrement-là : le suivant ne doit pas
+            // se retrouver muet sans qu'on l'ait demandé.
+            var volumes = audio
+            for volume in [\AudioSettings.systemVolume, \AudioSettings.microphoneVolume]
+            where new.audio[keyPath: volume] != old.audio[keyPath: volume] && new.audio[keyPath: volume] > 0.001 {
+                volumes[keyPath: volume] = new.audio[keyPath: volume]
+            }
+            if volumes != audio { audio = volumes }
+        }
+
+        private func stored<T: Decodable>(_ key: String) -> T? {
+            store.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+        }
+
+        private func save<T: Encodable>(_ value: T, _ key: String) {
+            if let data = try? JSONEncoder().encode(value) {
+                store.set(data, forKey: key)
+            }
         }
     }
 }

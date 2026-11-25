@@ -3,13 +3,15 @@ import Carbon
 import Combine
 import UniformTypeIdentifiers
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var editors: [EditorWindowController] = []
     /// Réglages, accueil, enregistrements, aide.
     private let windows = AppWindows()
     private let library = RecordingLibrary()
     private let libraryTab = LibraryTabSelection()
+    /// Onglet affiché dans la fenêtre Réglages : « Raccourcis… » l'ouvre directement sur le sien.
+    private let settingsNavigation = SettingsNavigation()
     private var settingsObserver: AnyCancellable?
     private var isCapturing = false
     /// Raccourcis globaux que macOS a refusé d'enregistrer (ex. « ⌃⇧2 »).
@@ -21,8 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Vrai tant qu'un enregistrement est en cours : l'icône de la barre des menus sert alors à l'arrêter.
     private var isRecording = false
     private var statusMenu: NSMenu?
-    private weak var recentRecordingsItem: NSMenuItem?
-    private weak var recentCapturesItem: NSMenuItem?
     /// Coin haut gauche du prochain éditeur ouvert en cascade.
     private var cascadePoint = NSPoint.zero
 
@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 alert.messageText = "\(recovered.count) enregistrements interrompus ont été récupérés"
                 alert.informativeText = """
                 Cliché s'était arrêté pendant ces enregistrements. Les vidéos ont été récupérées, aux toutes \
-                dernières secondes près. Tu les retrouves dans « Enregistrements récents ».
+                dernières secondes près. Tu les retrouves dans le menu de l'icône › « Récents… ».
                 """
             }
             alert.addButton(withTitle: recovered.count == 1 ? "Ouvrir" : "Ouvrir le dernier")
@@ -141,7 +141,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// (Re)construit le menu de l'icône : il affiche les raccourcis en vigueur.
     private func rebuildStatusMenu() {
         let menu = NSMenu()
-        menu.delegate = self
         if !unavailableHotKeys.isEmpty {
             let plural = unavailableHotKeys.count > 1
             let warning = NSMenuItem(title: "Raccourci\(plural ? "s" : "") indisponible\(plural ? "s" : "") : "
@@ -153,9 +152,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
         menu.addItem(actionItem(.captureArea, #selector(captureArea(_:))))
-        menu.addItem(actionItem(.captureWindow, #selector(captureWindow(_:))))
-        menu.addItem(actionItem(.captureScreen, #selector(captureScreen(_:))))
-        menu.addItem(actionItem(.captureWebPage, #selector(captureWebPage(_:))))
+        let capture = NSMenuItem(title: "Capturer", action: nil, keyEquivalent: "")
+        capture.image = NSImage(systemSymbolName: "camera", accessibilityDescription: nil)
+        let captureMenu = NSMenu()
+        captureMenu.addItem(actionItem(.captureWindow, #selector(captureWindow(_:))))
+        captureMenu.addItem(actionItem(.captureScreen, #selector(captureScreen(_:))))
+        captureMenu.addItem(actionItem(.captureWebPage, #selector(captureWebPage(_:))))
+        capture.submenu = captureMenu
+        menu.addItem(capture)
+        menu.addItem(.separator())
+        menu.addItem(actionItem(.record, #selector(recordScreen(_:)), title: "Enregistrer une vidéo de l'écran…"))
+        menu.addItem(.separator())
+        let recents = menuItem("Récents…", #selector(showRecents(_:)), symbol: "clock.arrow.circlepath")
+        recents.toolTip = "Les dernières captures et les enregistrements, à rouvrir dans l'éditeur."
+        menu.addItem(recents)
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Réglages…", #selector(showSettings(_:)), key: ",", modifiers: [.command], symbol: "gearshape"))
+        menu.addItem(menuItem("Raccourcis…", #selector(showShortcutSettings(_:)), symbol: "keyboard"))
+        if UpdateChecker.isConfigured {
+            menu.addItem(menuItem("Rechercher une mise à jour…", #selector(checkForUpdates(_:))))
+        }
+        menu.addItem(.separator())
+        // Ce qui sert plus rarement : rangé dans un sous-menu, pour garder le menu court.
+        let advanced = NSMenuItem(title: "Avancés", action: nil, keyEquivalent: "")
+        advanced.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+        let advancedMenu = NSMenu()
         let timer = NSMenuItem(title: "Retardateur", action: nil, keyEquivalent: "")
         timer.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
         timer.toolTip = "Pour capturer un menu ouvert ou un survol : prépare l'écran pendant le compte à rebours, puis recadre dans l'éditeur."
@@ -167,31 +188,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             timerMenu.addItem(item)
         }
         timer.submenu = timerMenu
-        menu.addItem(timer)
-        let captures = NSMenuItem(title: "Captures récentes", action: nil, keyEquivalent: "")
-        captures.image = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: nil)
-        captures.submenu = NSMenu()
-        menu.addItem(captures)
-        recentCapturesItem = captures
-        menu.addItem(.separator())
-        menu.addItem(actionItem(.record, #selector(recordScreen(_:)), title: "Enregistrer une vidéo de l'écran…"))
-        let recent = NSMenuItem(title: "Enregistrements récents", action: nil, keyEquivalent: "")
-        recent.image = NSImage(systemSymbolName: "film.stack", accessibilityDescription: nil)
-        recent.submenu = NSMenu()
-        menu.addItem(recent)
-        recentRecordingsItem = recent
-        menu.addItem(.separator())
-        menu.addItem(menuItem("Ouvrir une image ou une vidéo…", #selector(openImage(_:)), symbol: "photo.on.rectangle"))
-        menu.addItem(menuItem("Image du presse-papiers", #selector(pasteFromClipboard(_:)), symbol: "doc.on.clipboard"))
-        menu.addItem(.separator())
-        menu.addItem(menuItem("Réglages…", #selector(showSettings(_:)), key: ",", modifiers: [.command], symbol: "gearshape"))
-        menu.addItem(menuItem("Prise en main et autorisations…", #selector(showWelcome(_:)), symbol: "hand.wave"))
-        menu.addItem(menuItem("Raccourcis clavier", #selector(showShortcuts(_:)), symbol: "keyboard"))
-        menu.addItem(.separator())
-        if UpdateChecker.isConfigured {
-            menu.addItem(menuItem("Rechercher une mise à jour…", #selector(checkForUpdates(_:))))
-        }
-        menu.addItem(menuItem("Créer un rapport de diagnostic…", #selector(runDiagnostic(_:))))
+        advancedMenu.addItem(timer)
+        advancedMenu.addItem(menuItem("Ouvrir une image ou une vidéo…", #selector(openImage(_:)), symbol: "photo.on.rectangle"))
+        advancedMenu.addItem(menuItem("Image du presse-papiers", #selector(pasteFromClipboard(_:)), symbol: "doc.on.clipboard"))
+        advanced.submenu = advancedMenu
+        menu.addItem(advanced)
         menu.addItem(menuItem("À propos de Cliché", #selector(showAbout(_:))))
         menu.addItem(.separator())
         menu.addItem(menuItem("Quitter Cliché", #selector(quit(_:)), key: "q", modifiers: [.command]))
@@ -220,59 +221,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
         if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         return item
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        rebuildRecentRecordingsMenu()
-        rebuildRecentCapturesMenu()
-    }
-
-    private func rebuildRecentCapturesMenu() {
-        guard let submenu = recentCapturesItem?.submenu else { return }
-        submenu.removeAllItems()
-        let history = CaptureHistory.shared
-        for entry in history.entries.prefix(8) {
-            let item = NSMenuItem(title: HistoryFormat.date(entry.createdAt), action: #selector(openRecentCapture(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = entry.id
-            if let thumbnail = history.thumbnail(entry.id) {
-                // Vignette de 28 points de haut, aux proportions de la capture.
-                let height: CGFloat = 28
-                let width = min(64, height * CGFloat(thumbnail.width) / CGFloat(max(thumbnail.height, 1)))
-                item.image = NSImage(cgImage: thumbnail, size: NSSize(width: width, height: height))
-            }
-            submenu.addItem(item)
-        }
-        if history.entries.isEmpty {
-            let empty = AppSettings.shared.historyLimit == 0 ? "L'historique est désactivé (Réglages › Général)" : "Aucune capture"
-            submenu.addItem(NSMenuItem(title: empty, action: nil, keyEquivalent: ""))
-        }
-        submenu.addItem(.separator())
-        let all = NSMenuItem(title: "Toutes les captures…", action: #selector(showCaptures(_:)), keyEquivalent: "")
-        all.target = self
-        submenu.addItem(all)
-    }
-
-    private func rebuildRecentRecordingsMenu() {
-        guard let submenu = recentRecordingsItem?.submenu else { return }
-        submenu.removeAllItems()
-        let folders = RecordingStore.recent()
-        for folder in folders {
-            let item = NSMenuItem(title: folder.lastPathComponent, action: #selector(openRecentRecording(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = folder
-            submenu.addItem(item)
-        }
-        if folders.isEmpty {
-            submenu.addItem(NSMenuItem(title: "Aucun enregistrement", action: nil, keyEquivalent: ""))
-        }
-        submenu.addItem(.separator())
-        let all = NSMenuItem(title: "Tous les enregistrements…", action: #selector(showLibrary(_:)), keyEquivalent: "")
-        all.target = self
-        submenu.addItem(all)
-        let reveal = NSMenuItem(title: "Ouvrir le dossier des enregistrements", action: #selector(revealRecordings(_:)), keyEquivalent: "")
-        reveal.target = self
-        submenu.addItem(reveal)
     }
 
     // MARK: - Raccourcis globaux (⌃⇧1 à ⌃⇧5 par défaut, modifiables dans les Réglages)
@@ -390,11 +338,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         document.apply(stored.state)
         document.historyID = id
         openEditor(document: document)
-    }
-
-    @objc private func openRecentCapture(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        openCapture(id)
     }
 
     /// Capture la page de la fenêtre de navigateur la plus en avant, sans onglets ni barre d'adresse.
@@ -541,17 +484,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openRecentRecording(_ sender: NSMenuItem) {
-        guard let folder = sender.representedObject as? URL else { return }
-        openRecording(folder: folder)
-    }
-
-    @objc private func revealRecordings(_ sender: Any?) {
-        let folder = RecordingStore.baseFolder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(folder)
-    }
-
     // MARK: - Éditeurs
 
     func openEditor(with loaded: LoadedImage) {
@@ -674,15 +606,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Fenêtres de l'app
 
     @objc func showSettings(_ sender: Any?) {
-        windows.show(.settings, title: "Réglages de Cliché", size: NSSize(width: 560, height: 430)) {
-            SettingsView(settings: .shared)
+        windows.show(.settings, title: "Réglages de Cliché", size: NSSize(width: 560, height: 480)) {
+            SettingsView(settings: .shared, navigation: settingsNavigation)
         }
+    }
+
+    /// Les Réglages, directement sur l'onglet Raccourcis (aussi quand la fenêtre est déjà ouverte).
+    @objc func showShortcutSettings(_ sender: Any?) {
+        settingsNavigation.tab = .shortcuts
+        showSettings(sender)
     }
 
     @objc func showWelcome(_ sender: Any?) {
         windows.show(.welcome, title: "Prise en main", size: NSSize(width: 560, height: 540)) {
             WelcomeView(settings: .shared,
-                        onOpenSettings: { [weak self] in self?.showSettings(nil) },
+                        onOpenSettings: { [weak self] in self?.showShortcutSettings(nil) },
                         onDone: { [weak self] in self?.windows.close(.welcome) })
         }
     }
@@ -701,8 +639,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showLibrary(tab: .captures)
     }
 
-    private func showLibrary(tab: LibraryTab) {
-        libraryTab.selection = tab
+    /// « Récents… » : la même fenêtre, sur l'onglet utilisé la dernière fois.
+    @objc func showRecents(_ sender: Any?) {
+        showLibrary(tab: nil)
+    }
+
+    /// - Parameter tab: onglet à afficher ; `nil` garde celui utilisé la dernière fois.
+    private func showLibrary(tab: LibraryTab?) {
+        if let tab { libraryTab.selection = tab }
         windows.show(.library, title: "Captures et enregistrements", size: NSSize(width: 840, height: 580), resizable: true) {
             LibraryView(library: library,
                         history: .shared,
@@ -722,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Lance une deuxième copie de l'app en mode auto-test : elle écrit son rapport puis quitte.
-    @objc private func runDiagnostic(_ sender: Any?) {
+    @objc func runDiagnostic(_ sender: Any?) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Créer un rapport de diagnostic ?"
@@ -766,12 +710,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func showAbout(_ sender: Any?) {
+    /// Fenêtre « À propos » : la même depuis le menu de l'icône et depuis le menu principal.
+    @objc func showAbout(_ sender: Any?) {
         NSApp.activate(ignoringOtherApps: true)
         let credits = NSAttributedString(string: "Captures d'écran embellies : fonds, cadres et annotations.")
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Cliché",
-            .credits: credits
+            .credits: credits,
+            .init(rawValue: "Copyright"): "© 2026 Sunil Vyas"
         ])
     }
 
@@ -803,7 +749,7 @@ enum MainMenu {
         let main = NSMenu()
 
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "À propos de Cliché", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        add(appMenu, "À propos de Cliché", #selector(AppDelegate.showAbout(_:)), "")
         appMenu.addItem(.separator())
         add(appMenu, "Réglages…", #selector(AppDelegate.showSettings(_:)), ",")
         appMenu.addItem(.separator())
@@ -889,6 +835,7 @@ enum MainMenu {
         let helpMenu = NSMenu(title: "Aide")
         add(helpMenu, "Raccourcis clavier", #selector(AppDelegate.showShortcuts(_:)), "/")
         add(helpMenu, "Prise en main et autorisations…", #selector(AppDelegate.showWelcome(_:)), "")
+        add(helpMenu, "Créer un rapport de diagnostic…", #selector(AppDelegate.runDiagnostic(_:)), "")
         attach(helpMenu, to: main, title: "Aide")
         NSApp.helpMenu = helpMenu
 

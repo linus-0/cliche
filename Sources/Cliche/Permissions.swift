@@ -189,7 +189,7 @@ enum AppRelauncher {
 
 // MARK: - Écran d'accueil
 
-/// Premier lancement (et menu « Prise en main ») : où se trouve l'app, ses raccourcis, ses autorisations.
+/// Premier lancement (puis Réglages › Autorisations, ou menu Aide) : où se trouve l'app, ses raccourcis, ses autorisations.
 struct WelcomeView: View {
     @ObservedObject var settings: AppSettings
     @StateObject private var permissions = PermissionsModel()

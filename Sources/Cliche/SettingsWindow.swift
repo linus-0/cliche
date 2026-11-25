@@ -3,25 +3,40 @@ import Carbon
 import ServiceManagement
 import SwiftUI
 
-// Fenêtre Réglages (⌘,) : général, raccourcis, enregistrement, autorisations.
+// Fenêtre Réglages (⌘,) : général, raccourcis, export, enregistrement, autorisations (et dépannage).
+
+enum SettingsTab: Hashable {
+    case general, shortcuts, export, recording, permissions
+}
+
+/// Onglet affiché : choisi par le menu qui ouvre la fenêtre (« Raccourcis… »), puis par l'utilisateur.
+final class SettingsNavigation: ObservableObject {
+    @Published var tab = SettingsTab.general
+}
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
+    @ObservedObject var navigation: SettingsNavigation
 
     var body: some View {
-        TabView {
+        TabView(selection: $navigation.tab) {
             GeneralSettingsTab(settings: settings)
                 .tabItem { Label("Général", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
             ShortcutSettingsTab(settings: settings)
                 .tabItem { Label("Raccourcis", systemImage: "keyboard") }
+                .tag(SettingsTab.shortcuts)
             ExportSettingsTab(settings: settings)
                 .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
+                .tag(SettingsTab.export)
             RecordingSettingsTab(settings: settings)
                 .tabItem { Label("Enregistrement", systemImage: "record.circle") }
+                .tag(SettingsTab.recording)
             PermissionSettingsTab()
                 .tabItem { Label("Autorisations", systemImage: "lock.shield") }
+                .tag(SettingsTab.permissions)
         }
-        .frame(width: 560, height: 430)
+        .frame(width: 560, height: 480)
     }
 }
 
@@ -177,6 +192,10 @@ private struct ShortcutSettingsTab: View {
             }
             Section {
                 Button("Rétablir les raccourcis d'origine") { settings.resetShortcuts() }
+                // Outils, éditeur, montage : la fenêtre d'aide les liste tous.
+                Button("Tous les raccourcis de l'app…") {
+                    (NSApp.delegate as? AppDelegate)?.showShortcuts(nil)
+                }
             }
         }
         .formStyle(.grouped)
@@ -350,6 +369,21 @@ private struct PermissionSettingsTab: View {
                 Text("Cliché n'envoie rien sur Internet : les captures et les enregistrements restent sur ce Mac.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            Section {
+                Button("Revoir la prise en main…") {
+                    (NSApp.delegate as? AppDelegate)?.showWelcome(nil)
+                }
+                Button("Créer un rapport de diagnostic…") {
+                    (NSApp.delegate as? AppDelegate)?.runDiagnostic(nil)
+                }
+            } header: {
+                Text("Dépannage")
+            } footer: {
+                Text("Le diagnostic teste Cliché pendant une quarantaine de secondes et range un fichier texte sur le Bureau : c'est lui qu'il faut envoyer si quelque chose ne marche pas.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)

@@ -255,6 +255,8 @@ struct RecordingTimelineView: View {
     /// Durée de sortie au début d'un rognage : l'échelle reste figée tant qu'on tient le bord.
     @State private var frozenDuration: Double?
     @GestureState private var gestureActive = false
+    /// Position de la souris au-dessus de la piste des zooms (nil : elle n'y est pas).
+    @State private var zoomHoverX: CGFloat?
     @FocusState private var focused: Bool
 
     fileprivate static let space = "ligne-de-temps"
@@ -568,14 +570,37 @@ struct RecordingTimelineView: View {
 
                 trackBackground(width: width, height: TimelineMetrics.zoomTrack)
                     .offset(y: TimelineMetrics.zoomY)
-                if zooms.isEmpty {
-                    Text(state.hasCursor ? "Aucun zoom : clique sur « Zoom » ou « Zooms auto » pour en ajouter"
-                                         : "Aucun zoom : clique sur « Zoom » pour en ajouter un")
+                // Zone vide de la piste des zooms : un clic sans glisser y ajoute un zoom, glisser déplace
+                // la tête de lecture comme ailleurs. Les blocs, posés au-dessus, gardent leurs propres gestes.
+                Color.clear
+                    .frame(width: width, height: TimelineMetrics.zoomTrack)
+                    .contentShape(Rectangle())
+                    .gesture(seekGesture(scale, addsZoomOnClick: true))
+                    .onContinuousHover(coordinateSpace: .local) { phase in
+                        switch phase {
+                        case .active(let location): zoomHoverX = location.x
+                        case .ended: zoomHoverX = nil
+                        }
+                    }
+                    .help("Clique pour ajouter un zoom ici")
+                    .offset(y: TimelineMetrics.zoomY)
+                let ghost = zoomGhostRange(timeline, scale: scale)
+                if zooms.isEmpty, ghost == nil {
+                    Text(state.hasCursor ? "Aucun zoom : clique ici, ou sur « Zoom » ou « Zooms auto », pour en ajouter"
+                                         : "Aucun zoom : clique ici, ou sur « Zoom », pour en ajouter un")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .frame(width: width, height: TimelineMetrics.zoomTrack)
                         .offset(y: TimelineMetrics.zoomY)
+                        .allowsHitTesting(false)
+                }
+                if let ghost {
+                    let ghostWidth: CGFloat = max(6, scale.length(ghost.upperBound - ghost.lowerBound))
+                    ZoomGhostView(width: ghostWidth)
+                        .frame(width: ghostWidth, height: TimelineMetrics.zoomTrack - 4)
+                        .opacity(state.edit.zoom.enabled ? 1 : 0.45)
+                        .offset(x: scale.x(ghost.lowerBound), y: TimelineMetrics.zoomY + 2)
                         .allowsHitTesting(false)
                 }
                 zoomBlocks(zooms, scale: scale)
@@ -714,7 +739,8 @@ struct RecordingTimelineView: View {
 
     // MARK: Gestes
 
-    private func seekGesture(_ scale: TimelineScale) -> some Gesture {
+    /// `addsZoomOnClick` : pour la piste des zooms, où un clic sans glisser ajoute aussi un zoom.
+    private func seekGesture(_ scale: TimelineScale, addsZoomOnClick: Bool = false) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
             .onChanged { value in
                 focused = true
@@ -722,6 +748,26 @@ struct RecordingTimelineView: View {
                 let x = min(max(value.location.x, 0), scale.width)
                 state.seek(toOutput: scale.time(atX: x))
             }
+            .onEnded { value in
+                // Un clic : la souris n'a presque pas bougé entre l'appui et le relâchement.
+                guard addsZoomOnClick,
+                      abs(value.translation.width) < 3, abs(value.translation.height) < 3 else { return }
+                let x = min(max(value.startLocation.x, 0), scale.width)
+                let time = scale.time(atX: x)
+                // Pas de place ici : le clic n'a fait que déplacer la tête de lecture.
+                guard state.addZoom(centeredAtOutput: time) != nil else { return }
+                state.selectedClipID = nil
+                state.seek(toOutput: time)
+            }
+    }
+
+    /// Bords (temps de sortie) du zoom qu'un clic ajouterait sous la souris, pour le dessiner en fantôme.
+    /// Nil hors de la piste, sur un zoom existant, sans place, ou pendant qu'on manipule un bloc.
+    private func zoomGhostRange(_ timeline: ClipTimeline, scale: TimelineScale) -> ClosedRange<Double>? {
+        guard let x = zoomHoverX, drag == nil, !gestureActive, x >= 0, x <= scale.width,
+              let range = state.zoomRange(centeredAtOutput: scale.time(atX: x)) else { return nil }
+        let preview = ZoomSegment(start: range.lowerBound, end: range.upperBound, scale: state.edit.zoom.scale)
+        return TimelineMath.zoomOutputRange(preview, in: timeline)
     }
 
     /// Le déplacement est mesuré dans le repère fixe des pistes : il reste juste même si le bloc bouge sous la souris.
@@ -994,6 +1040,24 @@ private struct ZoomBlockView: View {
             .monospacedDigit()
             .lineLimit(1)
             .fixedSize()
+    }
+}
+
+/// Fantôme du zoom qu'un clic ajouterait, au survol d'une zone vide de la piste des zooms.
+private struct ZoomGhostView: View {
+    let width: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        ZStack {
+            shape.fill(Color.indigo.opacity(0.08))
+            shape.strokeBorder(Color.indigo.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            if width >= 18 {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.indigo.opacity(0.8))
+            }
+        }
     }
 }
 

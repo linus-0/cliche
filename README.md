@@ -57,7 +57,7 @@ Au premier lancement, la fenêtre **Prise en main** s'ouvre. Elle rappelle les r
 - **Micro** et **Caméra** : macOS pose la question la première fois que tu les actives dans la barre d'enregistrement.
 - Cliché ne demande aucune autre autorisation pour le « Son du Mac ».
 
-Tu retrouves cette fenêtre par le menu de l'icône › **Prise en main et autorisations…**. La même liste est dans **Réglages › Autorisations**.
+Tu retrouves cette fenêtre dans **Réglages › Autorisations › Revoir la prise en main…**. La même liste d'autorisations est dans cet onglet.
 
 Pour que Cliché démarre avec le Mac : **Réglages › Général › Ouvrir Cliché à la connexion**.
 
@@ -78,7 +78,7 @@ L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où 
 | ⌃⇧5 | Enregistrer une vidéo de l'écran ; ⌃⇧5 de nouveau pour arrêter |
 | ⌃⇧6 | Mettre en pause ou reprendre l'enregistrement |
 
-Les captures et l'enregistrement sont aussi dans le menu de l'icône. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
+Les captures et l'enregistrement sont aussi dans le menu de l'icône : **Capturer une zone** en première ligne, les trois autres captures dans le sous-menu **Capturer**. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
 
 Ces raccourcis se changent dans **Réglages › Raccourcis** : clique sur un raccourci, puis tape la nouvelle combinaison. Elle doit contenir ⌘, ⌃ ou ⌥ ; Échap annule. **Rétablir les raccourcis d'origine** remet ⌃⇧1 à ⌃⇧6.
 
@@ -88,7 +88,7 @@ Sur un clavier AZERTY, le « 1 » est la touche « & » de la rangée du haut, e
 
 ### Autres points de départ
 
-Dans le menu de l'icône :
+Dans le menu de l'icône › **Avancés** :
 
 - **Retardateur** : *Écran entier dans 3, 5 ou 10 secondes*. Pour capturer un menu ouvert ou un survol : prépare l'écran pendant le compte à rebours, puis recadre dans l'éditeur. Échap annule.
 - **Ouvrir une image ou une vidéo…** : pour embellir un fichier existant.
@@ -104,8 +104,8 @@ Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une c
 
 Chaque capture est gardée avec ses annotations, son recadrage et son cadre. Tu peux la rouvrir plus tard pour corriger un texte ou changer le fond. Les images ouvertes depuis un fichier ou le presse-papiers sont gardées de la même façon.
 
-- Menu de l'icône › **Captures récentes** : les 8 dernières.
-- **Toutes les captures…** ouvre la fenêtre « Captures et enregistrements ».
+- Menu de l'icône › **Récents…** ouvre la fenêtre « Captures et enregistrements ». Elle a un onglet pour les captures, un autre pour les enregistrements, et s'ouvre sur le dernier utilisé.
+- Un clic sur une capture la rouvre dans l'éditeur.
 - **Réglages › Général › Historique** : ne rien garder, ou garder les 10, 30 ou 100 dernières captures (30 au départ).
 
 ---
@@ -155,7 +155,7 @@ Dans la barre du haut :
 
 Quand l'image est agrandie, une pastille en bas à droite indique le pourcentage. Un clic dessus revient à l'image entière.
 
-Les principaux raccourcis sont rappelés dans l'app : menu de l'icône › **Raccourcis clavier**.
+Les principaux raccourcis sont rappelés dans l'app : **Réglages › Raccourcis › Tous les raccourcis de l'app…** (ou menu **Aide › Raccourcis clavier**).
 
 ### Fond, cadre et styles
 
@@ -248,7 +248,7 @@ Chaque enregistrement a son dossier dans `~/Movies/Cliché`, nommé d'après la 
 | `vignette.jpg` | La vignette affichée dans la fenêtre des enregistrements |
 | `en-cours.json`, `souris-en-cours.jsonl` | Fichiers de travail, présents seulement pendant l'enregistrement. Ils servent à le récupérer s'il est interrompu |
 
-Pour rouvrir un enregistrement : menu de l'icône › **Enregistrements récents**, ou **Tous les enregistrements…**. Cette fenêtre montre aussi la place prise sur le disque et permet de renommer un enregistrement, de l'afficher dans le Finder ou de le mettre à la corbeille. Ces dossiers sont lourds : supprime ceux dont tu n'as plus besoin.
+Pour rouvrir un enregistrement : menu de l'icône › **Récents…**, onglet des enregistrements. Cette fenêtre montre aussi la place prise sur le disque et permet de renommer un enregistrement, de l'afficher dans le Finder ou de le mettre à la corbeille. Ces dossiers sont lourds : supprime ceux dont tu n'as plus besoin.
 
 ---
 
@@ -271,7 +271,7 @@ L'aperçu lit la vidéo montée. Ce que tu vois est ce qui sera exporté.
 
 - **Ligne de temps** : les vignettes de la vidéo, les passages, les zooms, et une barre par annotation. Les petits points marquent les clics. La réglette, un pincement ou ⌘ + défilement l'agrandissent pour travailler finement ; elle défile ensuite d'un côté à l'autre.
 - **Coupes** : **Couper** (ou **C**) scinde la vidéo à la tête de lecture, ainsi que le zoom qui s'y trouve. Sélectionne un passage pour le supprimer ou changer sa **Vitesse** (de ×0,5 à ×4). Glisse le bord d'un passage pour le rogner.
-- **Zooms** : pour un enregistrement de Cliché, un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom). Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer. **Zoom** en ajoute un à la tête de lecture. **Zooms auto** recrée les zooms automatiques sans toucher aux tiens.
+- **Zooms** : pour un enregistrement de Cliché, un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom). Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer. **Zoom** en ajoute un à la tête de lecture. Un clic dans une zone vide de la piste des zooms en ajoute un à cet endroit : au survol, un bloc en pointillé montre où il se placera. **Zooms auto** recrée les zooms automatiques sans toucher aux tiens.
 - **Réglages des zooms** (onglet **Zooms**) : force, durée d'entrée et de sortie, maintien après un clic, suivi de la souris, flou de mouvement. Pour le zoom sélectionné : sa force, sa **Cible** (glisse le cadre sur la mini-carte : le zoom reste alors sur cet endroit) et **Suivre la souris**.
 - **Curseur** : l'afficher ou non, taille, lissage, effet au clic, masquage quand la souris ne bouge plus.
 - **Cadre** : fond, marge, coins, ombre, recadrage, format et préréglages, comme pour une image.
@@ -302,12 +302,13 @@ Bon à savoir :
 
 ### Ce qui est gardé
 
+- **Tes réglages** : ce que tu règles sert la fois suivante, sans rien avoir à enregistrer. Cela vaut pour le cadre (fond, marge, coins, ombre, format), l'outil et le style des annotations, les zooms et le curseur, la pastille de la caméra (coin, forme, taille, miroir, affichée ou non) et le volume du micro et du son du Mac. Une bande son coupée ne l'est que pour cet enregistrement. Un enregistrement que tu rouvres retrouve ses propres réglages ; seuls ceux que tu y changes deviennent ceux des suivants.
 - **Enregistrement de Cliché** : le montage, les annotations, le recadrage et le cadre sont sauvegardés au fil de l'eau dans son dossier. Tu les retrouves à la réouverture.
 - **Vidéo importée** : rien n'est gardé à la fermeture. Exporte avant de fermer la fenêtre.
 
 ### Vidéo importée
 
-- Pour l'ouvrir : menu de l'icône › **Ouvrir une image ou une vidéo…**, ou glisse la vidéo sur l'icône de l'app.
+- Pour l'ouvrir : menu de l'icône › **Avancés › Ouvrir une image ou une vidéo…**, ou glisse la vidéo sur l'icône de l'app.
 - Elle se monte comme un enregistrement : coupes, vitesses, zooms posés à la main, annotations, cadre.
 - Il lui manque le suivi de la souris : pas d'onglet Curseur, pas de zooms automatiques.
 
@@ -329,25 +330,33 @@ Autre solution côté OBS : *Réglages › Sortie › Format d'enregistrement* e
 
 ## Réglages et autres fenêtres
 
-**Réglages…** est dans le menu de l'icône (⌘, quand une fenêtre de Cliché est au premier plan).
+**Réglages…** est dans le menu de l'icône (⌘, quand une fenêtre de Cliché est au premier plan). Juste en dessous, **Raccourcis…** ouvre la même fenêtre sur l'onglet Raccourcis.
 
 | Onglet | Ce qu'on y règle |
 |---|---|
 | Général | Ouvrir Cliché à la connexion ; quoi faire après une capture ; fermer l'éditeur après une copie ; taille de l'historique ; mises à jour et version installée |
-| Raccourcis | Les six raccourcis globaux |
+| Raccourcis | Les six raccourcis globaux ; **Tous les raccourcis de l'app…** ouvre la fenêtre « Raccourcis clavier » |
 | Export | Taille des images et des vidéos copiées ; qualité des vidéos (MP4) ; qualité des JPEG |
 | Enregistrement | Compte à rebours ; cadence ; dossier des enregistrements ; nettoyage automatique |
-| Autorisations | L'état des quatre autorisations, avec un bouton pour chacune |
+| Autorisations | L'état des quatre autorisations, avec un bouton pour chacune ; **Dépannage** : revoir la prise en main, créer un rapport de diagnostic |
 
-Les autres fenêtres sont aussi dans le menu de l'icône :
+Le menu de l'icône, de haut en bas :
 
-- **Prise en main et autorisations…** : l'écran du premier lancement.
-- **Raccourcis clavier** : les raccourcis de l'app, au même endroit.
-- **Toutes les captures…** et **Tous les enregistrements…** (dans les sous-menus *Captures récentes* et *Enregistrements récents*) : la fenêtre « Captures et enregistrements », avec un onglet pour chacun.
-- **Créer un rapport de diagnostic…** : Cliché se teste pendant une quarantaine de secondes et range un fichier texte sur le Bureau. C'est ce fichier qu'il faut envoyer si quelque chose ne marche pas. Il contient des mesures, aucune image.
+- **Capturer une zone**, puis **Capturer** : une fenêtre, l'écran entier, la page web.
+- **Enregistrer une vidéo de l'écran…**
+- **Récents…** : la fenêtre « Captures et enregistrements », avec un onglet pour chacun.
+- **Réglages…** et **Raccourcis…**
 - **Rechercher une mise à jour…** : seulement si ta copie de Cliché a une adresse de mise à jour.
+- **Avancés** : le retardateur, **Ouvrir une image ou une vidéo…**, **Image du presse-papiers**.
+- **À propos de Cliché** et **Quitter Cliché**.
 
-Tant qu'une fenêtre de Cliché est ouverte, l'app a aussi son icône dans le Dock et ses menus en haut de l'écran : Fichier, Édition, Outils, Présentation, Fenêtre, Aide.
+Les autres fenêtres s'ouvrent depuis les Réglages :
+
+- **Raccourcis › Tous les raccourcis de l'app…** : les raccourcis de l'app, au même endroit.
+- **Autorisations › Revoir la prise en main…** : l'écran du premier lancement.
+- **Autorisations › Créer un rapport de diagnostic…** : Cliché se teste pendant une quarantaine de secondes et range un fichier texte sur le Bureau. C'est ce fichier qu'il faut envoyer si quelque chose ne marche pas. Il contient des mesures, aucune image.
+
+Tant qu'une fenêtre de Cliché est ouverte, l'app a aussi son icône dans le Dock et ses menus en haut de l'écran : Fichier, Édition, Outils, Présentation, Fenêtre, Aide. Le menu **Aide** donne aussi les raccourcis clavier, la prise en main et le rapport de diagnostic.
 
 Où Cliché range ses fichiers :
 
@@ -580,7 +589,7 @@ Si macOS a refusé l'accès, la barre d'enregistrement le dit et propose **Ouvri
 Il manque ffmpeg : voir « Fichiers MKV, WebM, AVI… ».
 
 **Une capture s'ouvre vide, ou tu veux vérifier que tout fonctionne.**
-Menu de l'icône › **Créer un rapport de diagnostic…**. Cliché contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur, le mode page web et l'enregistrement vidéo (pause et son compris), puis écrit un rapport texte sur le Bureau. Des fenêtres d'essai s'ouvrent un instant. Si tu as autorisé le micro et la caméra, ils s'allument quelques secondes. Aucune image ni vidéo n'est conservée. La même chose depuis le Terminal :
+**Réglages › Autorisations › Créer un rapport de diagnostic…**. Cliché contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur, le mode page web et l'enregistrement vidéo (pause et son compris), puis écrit un rapport texte sur le Bureau. Des fenêtres d'essai s'ouvrent un instant. Si tu as autorisé le micro et la caméra, ils s'allument quelques secondes. Aucune image ni vidéo n'est conservée. La même chose depuis le Terminal :
 
 ```bash
 open -n "/Applications/Cliché.app" --args --diagnostic ~/Desktop/cliche-diagnostic.txt

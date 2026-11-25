@@ -186,7 +186,7 @@ final class EditorDocument: ObservableObject {
                                  duration: video.duration, fps: Int(min(max(rate, 1), 120)),
                                  kind: RecordingInfo.importedKind, createdAt: Date())
         self.init(video: video, firstFrame: firstFrame, info: info, track: .empty, folder: nil,
-                  edit: RecordingEdit(zoom: RecordingStore.defaultZoom, cursor: RecordingStore.defaultCursor),
+                  edit: RecordingStore.Defaults(store: defaults).newEdit,
                   defaults: defaults)
     }
 
@@ -194,7 +194,8 @@ final class EditorDocument: ObservableObject {
     convenience init(video: VideoSource, firstFrame: CGImage, info: RecordingInfo, track: CursorTrack,
                      folder: URL?, edit: RecordingEdit? = nil, camera: VideoSource? = nil,
                      soundtracks: [Soundtrack] = [], defaults: UserDefaults = .standard) {
-        var initial = edit ?? RecordingEdit(zoom: RecordingStore.defaultZoom, cursor: RecordingStore.defaultCursor)
+        // Un montage déjà fait garde ses réglages ; un enregistrement neuf reprend ceux de la dernière fois.
+        var initial = edit ?? RecordingStore.Defaults(store: defaults).newEdit
         if edit == nil {
             // Premier montage : un zoom sur chaque groupe de clics.
             initial.segments = AutoZoom.segments(clicks: track.clicks, duration: video.duration, settings: initial.zoom)
@@ -325,7 +326,7 @@ final class EditorDocument: ObservableObject {
     /// Cadre qu'avait la vidéo à l'ouverture de l'éditeur (celui des réglages par défaut du moment).
     private var openingStyle: FrameStyle?
 
-    /// Sauvegarde le montage peu après chaque changement, et retient les réglages pour la prochaine fois.
+    /// Sauvegarde le montage peu après chaque changement, et retient les réglages changés pour la prochaine fois.
     private func observeRecording(_ state: RecordingEditorState) {
         if recordingFolder != nil {
             openingStyle = style
@@ -334,20 +335,28 @@ final class EditorDocument: ObservableObject {
                 .sink { [weak self] _ in self?.saveFrameIfNeeded() }
                 .store(in: &recordingObservers)
         }
+        rememberedEdit = state.edit
         state.$edit
             .dropFirst()
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
             .sink { [weak self] edit in
                 guard let self else { return }
-                // Les réglages des zooms et du curseur sont repris pour le prochain enregistrement — pas ceux
-                // d'une vidéo importée, qui n'a pas de curseur et part de réglages neutres.
-                if self.recordingInfo?.isImported != true {
-                    if RecordingStore.defaultZoom != edit.zoom { RecordingStore.defaultZoom = edit.zoom }
-                    if RecordingStore.defaultCursor != edit.cursor { RecordingStore.defaultCursor = edit.cursor }
-                }
+                self.rememberRecordingSettings(edit)
                 if let folder = self.recordingFolder { RecordingStore.save(edit, in: folder) }
             }
             .store(in: &recordingObservers)
+    }
+
+    /// Dernier montage dont les réglages ont été comparés à ceux retenus pour la prochaine fois.
+    private var rememberedEdit: RecordingEdit?
+
+    /// Les réglages qu'on vient de changer (zooms, curseur, pastille de la webcam, volumes) sont repris
+    /// pour le prochain enregistrement. Ceux qu'on n'a pas touchés ne le sont pas : un ancien
+    /// enregistrement rouvert n'impose pas les siens.
+    private func rememberRecordingSettings(_ edit: RecordingEdit) {
+        guard let previous = rememberedEdit, previous != edit else { return }
+        rememberedEdit = edit
+        RecordingStore.Defaults(store: defaults).remember(from: previous, to: edit)
     }
 
     /// Volume d'une bande son, tel que réglé au montage (son du Mac, micro, ou son de la vidéo importée).
@@ -363,7 +372,10 @@ final class EditorDocument: ObservableObject {
 
     /// Sauvegarde immédiate (à la fermeture de la fenêtre).
     func saveRecordingEdit() {
-        guard let recording, let recordingFolder else { return }
+        guard let recording else { return }
+        // Un réglage changé juste avant de fermer est retenu lui aussi.
+        rememberRecordingSettings(recording.edit)
+        guard let recordingFolder else { return }
         RecordingStore.save(recording.edit, in: recordingFolder)
         saveFrameIfNeeded()
     }
