@@ -163,8 +163,13 @@ func makeSoundtrack(at url: URL, frequency: Double, start: Double = 100, duratio
     let gifFailure = await exportGIF(doc, to: gif)
     #expect(gifFailure == nil, "GIF en échec : \(gifFailure?.localizedDescription ?? "")")
     let gifSource = try #require(CGImageSourceCreateWithURL(gif as CFURL, nil))
-    #expect(CGImageSourceGetCount(gifSource) == 7) // 0,5 s à 15 images par seconde
-    let gifFrame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 3, nil))
+    // 0,5 s à 15 images par seconde, soit 7 images ; elles sont toutes pareilles : le GIF n'en garde
+    // qu'une, affichée 7/15 s.
+    #expect(CGImageSourceGetCount(gifSource) == 1)
+    let gifProperties = CGImageSourceCopyPropertiesAtIndex(gifSource, 0, nil) as? [CFString: Any]
+    let gifDelay = (gifProperties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFUnclampedDelayTime] as? Double
+    #expect(abs((gifDelay ?? 0) - 7 / 15) < 0.011, "durée du GIF : \(gifDelay ?? 0)")
+    let gifFrame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
     #expect(gifFrame.width == 400 && gifFrame.height == 280)
     #expect(close(pixel(gifFrame, 12, 12), [0x1E, 0xA0, 0x5A, 255], tolerance: 16), "fond du GIF : \(pixel(gifFrame, 12, 12))")
     #expect(close(pixel(gifFrame, 120, 140), pixel(first, 80, 100), tolerance: 16), "GIF : \(pixel(gifFrame, 120, 140))")

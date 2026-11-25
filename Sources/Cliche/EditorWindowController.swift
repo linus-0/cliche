@@ -101,8 +101,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         let width = layout.size.width / doc.pixelScale + 54 + 268 + 64
         let bar = EditorView.timelineHeight(for: doc)
         let height = layout.size.height / doc.pixelScale + 48 + 64 + bar
+        // Pour une image, la fenêtre est assez haute pour montrer toute la colonne d'outils sans défiler.
+        let minimumHeight: CGFloat = doc.recording == nil ? 700 : 620
         return NSSize(width: min(max(width, 980), screen.width * 0.92),
-                      height: min(max(height, 620), screen.height * 0.92))
+                      height: min(max(height, minimumHeight), screen.height * 0.92))
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -481,10 +483,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Ce GIF sera très lourd"
+        alert.messageText = "Ce GIF risque d'être lourd"
         alert.informativeText = """
         La vidéo dure \(formatTime(duration)), soit \(Int(duration * GIFExporter.framesPerSecond)) images. \
-        Un GIF aussi long peut peser plusieurs dizaines de Mo. Pour une vidéo de cette durée, le MP4 est \
+        Un GIF aussi long peut dépasser 10 Mo, surtout avec des zooms. Pour une vidéo de cette durée, le MP4 est \
         beaucoup plus léger et de meilleure qualité.
         """
         alert.addButton(withTitle: "Exporter quand même")

@@ -301,7 +301,7 @@ Les onglets **Curseur**, **Son** et **Caméra** n'apparaissent que s'il y a de q
 - Pendant un export, **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
 
 Bon à savoir :
-- un GIF est réduit à 1000 px au plus et à 15 images par seconde, sans le son. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé ;
+- un GIF est réduit à 1000 px au plus et à 15 images par seconde, sans le son. Seul ce qui change d'une image à l'autre est enregistré : un écran qui bouge peu donne un GIF léger, mais les zooms et la vue qui suit le curseur redessinent toute l'image et l'alourdissent. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé ;
 - le fond transparent devient noir, car une vidéo MP4 n'a pas de transparence ;
 - la vidéo exportée est limitée à 4K (3840 × 2160).
 
@@ -683,7 +683,8 @@ Sources/Cliche/
     VideoSource.swift             Lecture d'une vidéo : pistes, durée, images, bandes son
     VideoRenderer.swift           Composition image par image, aperçu, export MP4
     VideoExporter.swift           Export MP4 au débit choisi (qualité légère, équilibrée, maximale)
-    GIFExporter.swift             Export en GIF animé
+    GIFExporter.swift             Export en GIF animé (deux passes sur la vidéo)
+    GIFEncoder.swift              Encodeur GIF : palette commune, seules les zones qui changent, LZW
     VideoConverter.swift          Conversion MKV/WebM/AVI → MP4 avec ffmpeg
     TemporaryFiles.swift          Nettoyage des fichiers de travail
 

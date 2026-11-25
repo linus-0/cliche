@@ -36,6 +36,8 @@ struct EditorView: View {
                 classicBody
             }
         }
+        // Si le contenu ne tient pas en hauteur, c'est le bas qui est rogné, jamais la barre du haut.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .bottom) {
             ToastView(message: doc.toast)
                 .padding(.bottom, Self.timelineHeight(for: doc))
@@ -483,6 +485,22 @@ struct ToolStrip: View {
 
     var body: some View {
         VStack(spacing: 4) {
+            // Les outils défilent si la fenêtre est trop basse : sans cela, la colonne imposait sa
+            // hauteur à toute la fenêtre, et la barre du haut passait sous le titre.
+            ScrollView(.vertical, showsIndicators: false) {
+                tools
+            }
+            StripButton(symbol: "trash", help: "Effacer toutes les annotations (annulable avec ⌘Z)", isOn: false) {
+                doc.clearAll()
+            }
+            .disabled(doc.annotations.isEmpty)
+        }
+        .padding(.vertical, 10)
+        .frame(width: EditorView.toolStripWidth)
+    }
+
+    private var tools: some View {
+        VStack(spacing: 4) {
             ForEach(groups.indices, id: \.self) { groupIndex in
                 if groupIndex > 0 {
                     Divider()
@@ -500,13 +518,7 @@ struct ToolStrip: View {
                     }
                 }
             }
-            Spacer()
-            StripButton(symbol: "trash", help: "Effacer toutes les annotations (annulable avec ⌘Z)", isOn: false) {
-                doc.clearAll()
-            }
-            .disabled(doc.annotations.isEmpty)
         }
-        .padding(.vertical, 10)
         .frame(width: EditorView.toolStripWidth)
     }
 }
