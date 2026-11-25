@@ -8,7 +8,9 @@ import Combine
 
 /// Les actions qu'on peut déclencher depuis n'importe quelle app.
 enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
-    case captureArea, captureWindow, captureScreen, captureWebPage, record, pauseRecording
+    /// `copyArea` : capture express d'une zone, copiée sans ouvrir l'éditeur, quel que soit le réglage
+    /// « Après une capture ». Ajoutée après les autres : ⌃⇧7 par défaut.
+    case copyArea, captureArea, captureWindow, captureScreen, captureWebPage, record, pauseRecording
 
     var id: String { rawValue }
 
@@ -16,8 +18,14 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     /// pas réservé, la combinaison reste aux autres apps.
     var onlyWhileRecording: Bool { self == .pauseRecording }
 
+    /// Ce qui suit la capture quand l'action l'impose ; nil : le réglage « Après une capture ».
+    var afterCapture: AfterCapture? {
+        self == .copyArea ? .copy : nil
+    }
+
     var title: String {
         switch self {
+        case .copyArea: return "Copier une zone"
         case .captureArea: return "Capturer une zone"
         case .captureWindow: return "Capturer une fenêtre"
         case .captureScreen: return "Capturer l'écran entier"
@@ -29,6 +37,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
 
     var symbol: String {
         switch self {
+        case .copyArea: return "rectangle.dashed.and.paperclip"
         case .captureArea: return "rectangle.dashed"
         case .captureWindow: return "macwindow"
         case .captureScreen: return "display"
@@ -38,10 +47,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// ⌃⇧1 à ⌃⇧6.
+    /// ⌃⇧1 à ⌃⇧7 (⌃⇧7 pour « Copier une zone », venue après les autres).
     var defaultShortcut: Shortcut {
         let key: Int
         switch self {
+        case .copyArea: key = kVK_ANSI_7
         case .captureArea: key = kVK_ANSI_1
         case .captureWindow: key = kVK_ANSI_2
         case .captureScreen: key = kVK_ANSI_3
@@ -410,18 +420,27 @@ final class AppSettings: ObservableObject {
         defaults.removeObject(forKey: Keys.shortcuts)
     }
 
-    /// Sur le disque : une entrée par action, `null` pour une action sans raccourci. Une action absente
-    /// (ajoutée par une version plus récente de l'app) prend son raccourci d'origine.
     private static func loadShortcuts(_ defaults: UserDefaults) -> [ShortcutAction: Shortcut] {
         let stored = defaults.data(forKey: Keys.shortcuts)
             .flatMap { try? JSONDecoder().decode([String: Shortcut?].self, from: $0) } ?? [:]
+        return shortcuts(stored: stored)
+    }
+
+    /// Sur le disque : une entrée par action, `null` pour une action sans raccourci. Une action absente
+    /// (ajoutée par une version plus récente de l'app, comme « Copier une zone ») prend son raccourci
+    /// d'origine, sauf si l'utilisateur l'a déjà donné à une autre action : elle reste alors sans raccourci.
+    static func shortcuts(stored: [String: Shortcut?]) -> [ShortcutAction: Shortcut] {
         var result: [ShortcutAction: Shortcut] = [:]
+        var missing: [ShortcutAction] = []
         for action in ShortcutAction.allCases {
             if let entry = stored[action.rawValue] {
                 result[action] = entry
             } else {
-                result[action] = action.defaultShortcut
+                missing.append(action)
             }
+        }
+        for action in missing where !result.values.contains(action.defaultShortcut) {
+            result[action] = action.defaultShortcut
         }
         return result
     }

@@ -65,7 +65,7 @@ Pour que Cliché démarre avec le Mac : **Réglages › Général › Ouvrir Cli
 
 ## Captures d'écran
 
-L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où tu veux.
+L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où tu veux. Pas besoin d'annoter ? **⌃⇧7** (*Copier une zone*) : trace la zone, elle est déjà dans le presse-papiers.
 
 ### Raccourcis, depuis n'importe quelle app
 
@@ -75,12 +75,13 @@ L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où 
 | ⌃⇧2 | Capturer une fenêtre (clique sur la fenêtre) |
 | ⌃⇧3 | Capturer l'écran entier, celui où se trouve la souris |
 | ⌃⇧4 | Capturer la page web de la fenêtre de navigateur la plus en avant |
-| ⌃⇧5 | Enregistrer une vidéo de l'écran ; ⌃⇧5 de nouveau pour arrêter |
+| ⌃⇧5 | Enregistrer une vidéo de l'écran (la barre demande le mode) ; ⌃⇧5 de nouveau pour arrêter |
 | ⌃⇧6 | Mettre en pause ou reprendre l'enregistrement |
+| ⌃⇧7 | Copier une zone : trace-la, l'image part dans le presse-papiers sans ouvrir l'éditeur |
 
-Les captures et l'enregistrement sont aussi dans le menu de l'icône : **Capturer une zone** en première ligne, les trois autres captures dans le sous-menu **Capturer**. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
+Les captures et l'enregistrement sont aussi dans le menu de l'icône : **Copier une zone** en première ligne, les quatre captures (zone, fenêtre, écran entier, page web) dans le sous-menu **Capturer**. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
 
-Ces raccourcis se changent dans **Réglages › Raccourcis** : clique sur un raccourci, puis tape la nouvelle combinaison. Elle doit contenir ⌘, ⌃ ou ⌥ ; Échap annule. **Rétablir les raccourcis d'origine** remet ⌃⇧1 à ⌃⇧6.
+Ces raccourcis se changent dans **Réglages › Raccourcis** : clique sur un raccourci, puis tape la nouvelle combinaison. Elle doit contenir ⌘, ⌃ ou ⌥ ; Échap annule. **Rétablir les raccourcis d'origine** remet ⌃⇧1 à ⌃⇧7. Si tu avais déjà donné ⌃⇧7 à une autre action avant l'arrivée de *Copier une zone*, elle le garde, et *Copier une zone* reste sans raccourci jusqu'à ce que tu lui en choisisses un.
 
 Sur un clavier AZERTY, le « 1 » est la touche « & » de la rangée du haut, et ainsi de suite : ⌃⇧1 se tape Contrôle + Maj + cette touche.
 
@@ -99,6 +100,8 @@ Tu peux aussi glisser une image ou une vidéo sur une fenêtre de l'éditeur, ou
 ### Après la capture
 
 Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une capture**, tu peux choisir **Copier aussitôt (capture express)** : la capture reçoit le dernier cadre utilisé et part dans le presse-papiers, sans ouvrir l'éditeur. Une petite fenêtre, en bas à droite de l'écran, le confirme pendant 5 secondes. Son bouton **Modifier** ouvre quand même la capture dans l'éditeur.
+
+**Copier une zone** (⌃⇧7, ou la première ligne du menu de l'icône) fait la même chose pour une zone, quel que soit ce réglage : même cadre, même petite fenêtre avec **Modifier**, et la capture va aussi dans l'historique. Si le réglage est déjà sur *Copier aussitôt*, ⌃⇧1 et ⌃⇧7 font la même chose.
 
 ### Historique
 
@@ -188,18 +191,20 @@ Les réglages de fond, de cadre, de couleur et d'outil sont mémorisés d'une ca
 
 ### Lancer un enregistrement
 
-1. **⌃⇧5** (ou menu de l'icône › *Enregistrer une vidéo de l'écran…*) affiche une barre en bas de l'écran.
+1. **⌃⇧5** (ou menu de l'icône › *Enregistrer › Choisir avec la barre…*) affiche une barre en bas de l'écran.
 2. D'abord, sur la deuxième ligne de la barre, active ce que tu veux enregistrer en plus : **Micro**, **Son du Mac**, **Caméra**. S'il y a plusieurs micros ou caméras, la petite flèche permet de choisir l'appareil. Le choix est retenu pour la fois suivante.
 3. Clique ensuite ce que tu veux filmer : **Écran entier**, **Fenêtre**, **Zone** ou **Page web**. Pour Fenêtre et Zone, tu choisis alors la fenêtre ou la zone.
 4. Après le compte à rebours, l'enregistrement démarre. Échap annule avant le départ.
 5. Pour arrêter : **⌃⇧5** de nouveau, le bouton **Arrêter**, ou un clic sur le temps écoulé dans la barre des menus. L'éditeur s'ouvre sur la vidéo.
+
+**Sans la barre** : le menu de l'icône lance directement un mode. **Enregistrer une zone** (en première ligne côté vidéo) passe tout de suite au tracé de la zone ; le sous-menu **Enregistrer** propose aussi **Enregistrer l'écran entier**, **Enregistrer une fenêtre** et **Enregistrer la page web**. Le micro, le son du Mac et la caméra sont ceux choisis la dernière fois dans la barre (la pastille de la caméra s'affiche pendant le choix de la zone ou de la fenêtre) ; pour les changer, passe par *Choisir avec la barre…*. Autorisations, compte à rebours et pupitre sont les mêmes.
 
 Le compte à rebours (aucun, 3, 5 ou 10 secondes) et la cadence (30 ou 60 images par seconde) se règlent dans **Réglages › Enregistrement**.
 
 ### Les quatre modes
 
 - **Écran entier** : l'écran où se trouve la souris.
-- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** ou le bouton **Démarrer** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau. Il faut au moins 64 × 64 points.
+- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** ou le bouton **Démarrer** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau, prête à être déplacée ou redimensionnée : pratique pour refaire plusieurs prises du même endroit. Elle est retenue à chaque départ, telle qu'ajustée, et gardée d'un lancement de l'app à l'autre. Si l'écran a changé (débranché, autre définition), elle est ramenée dans un écran, réduite si besoin. Sans zone retenue, tu la traces. Il faut au moins 64 × 64 points.
 - **Fenêtre** : clique sur la fenêtre. Elle seule est enregistrée, même si tu la déplaces.
 - **Page web** : la page du navigateur le plus en avant, sans onglets ni barre d'adresse. Ce mode demande l'autorisation Accessibilité.
 
@@ -342,8 +347,8 @@ Autre solution côté OBS : *Réglages › Sortie › Format d'enregistrement* e
 
 Le menu de l'icône, de haut en bas :
 
-- **Capturer une zone**, puis **Capturer** : une fenêtre, l'écran entier, la page web.
-- **Enregistrer une vidéo de l'écran…**
+- **Copier une zone**, puis **Capturer** : une zone, une fenêtre, l'écran entier, la page web.
+- **Enregistrer une zone**, puis **Enregistrer** : l'écran entier, une fenêtre, la page web, et **Choisir avec la barre…** (micro, son du Mac, caméra).
 - **Récents…** : la fenêtre « Captures et enregistrements », avec un onglet pour chacun.
 - **Réglages…** et **Raccourcis…**
 - **Rechercher une mise à jour…** : seulement si ta copie de Cliché a une adresse de mise à jour.

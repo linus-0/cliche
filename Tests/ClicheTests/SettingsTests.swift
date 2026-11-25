@@ -74,6 +74,65 @@ private func temporarySettings() -> (AppSettings, UserDefaults, String) {
     #expect(AppSettings(defaults: defaults).shortcut(for: .captureWebPage) == ShortcutAction.captureWebPage.defaultShortcut)
 }
 
+@Test func copierUneZoneRaccourciEtSuite() {
+    let (settings, defaults, name) = temporarySettings()
+    defer { defaults.removePersistentDomain(forName: name) }
+
+    // La nouvelle action vient en tête, avec ⌃⇧7 ; les autres gardent ⌃⇧1 à ⌃⇧6.
+    #expect(ShortcutAction.allCases.first == .copyArea)
+    #expect(settings.shortcut(for: .copyArea)?.display == "⌃⇧7")
+    #expect(settings.shortcut(for: .captureArea)?.display == "⌃⇧1")
+    #expect(settings.shortcut(for: .pauseRecording)?.display == "⌃⇧6")
+    #expect(!ShortcutAction.copyArea.onlyWhileRecording)
+    // Elle copie toujours, quel que soit le réglage « Après une capture » ; les autres le suivent.
+    #expect(ShortcutAction.copyArea.afterCapture == .copy)
+    #expect(ShortcutAction.allCases.filter { $0.afterCapture != nil } == [.copyArea])
+}
+
+/// Raccourcis enregistrés par une version qui ne connaissait pas « Copier une zone ».
+private func storeOldShortcuts(_ stored: [String: Shortcut?], in defaults: UserDefaults) {
+    defaults.set(try! JSONEncoder().encode(stored), forKey: "settings.shortcuts")
+}
+
+@Test func raccourcisEnregistresAvantCopierUneZone() {
+    let (_, defaults, name) = temporarySettings()
+    defer { defaults.removePersistentDomain(forName: name) }
+    let custom = Shortcut(keyCode: UInt32(kVK_ANSI_9), modifiers: UInt32(cmdKey | optionKey))
+    var old: [String: Shortcut?] = [:]
+    for action in ShortcutAction.allCases where action != .copyArea { old[action.rawValue] = .some(action.defaultShortcut) }
+    old[ShortcutAction.captureScreen.rawValue] = .some(custom)
+    old[ShortcutAction.captureWebPage.rawValue] = .some(nil)
+    storeOldShortcuts(old, in: defaults)
+
+    // Les réglages de l'utilisateur sont gardés, la nouvelle action reçoit son raccourci d'origine.
+    let migrated = AppSettings(defaults: defaults)
+    #expect(migrated.shortcut(for: .copyArea)?.display == "⌃⇧7")
+    #expect(migrated.shortcut(for: .captureScreen) == custom)
+    #expect(migrated.shortcut(for: .captureWebPage) == nil)
+    #expect(migrated.shortcut(for: .captureArea)?.display == "⌃⇧1")
+
+    // ⌃⇧7 déjà donné à une autre action : il lui reste, « Copier une zone » n'a pas de raccourci.
+    let seven = ShortcutAction.copyArea.defaultShortcut
+    old[ShortcutAction.captureScreen.rawValue] = .some(seven)
+    let merged = AppSettings.shortcuts(stored: old)
+    #expect(merged[.captureScreen] == seven)
+    #expect(merged[.copyArea] == nil)
+
+    // Rien d'enregistré : tous les raccourcis d'origine.
+    #expect(AppSettings.shortcuts(stored: [:]) == Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.map { ($0, $0.defaultShortcut) }))
+}
+
+@Test func menusPhotoEtVideoSeRepondent() {
+    // Mêmes mots des deux côtés : zone, fenêtre, écran entier, page web.
+    let pairs: [(ShortcutAction, RecordingMode)] = [(.captureArea, .area), (.captureWindow, .window),
+                                                     (.captureScreen, .display), (.captureWebPage, .webPage)]
+    for (capture, mode) in pairs {
+        #expect(capture.title.replacingOccurrences(of: "Capturer", with: "Enregistrer") == mode.menuTitle)
+        #expect(capture.symbol == mode.symbol)
+    }
+    #expect(Set(RecordingMode.allCases.map(\.menuTitle)).count == RecordingMode.allCases.count)
+}
+
 // MARK: - Réglages
 
 @Test func reglagesGardesEtBornes() {

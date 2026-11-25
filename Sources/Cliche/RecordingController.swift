@@ -86,9 +86,23 @@ final class RecordingController {
             RecordingPicker.dismiss()
             return
         }
+        present(mode: nil)
+    }
+
+    /// Menu de l'icône › Enregistrer ▸ : lance directement ce mode, sans la barre qui le demande.
+    /// Le micro, le son du Mac et la caméra sont ceux retenus la dernière fois ; le reste (autorisations,
+    /// compte à rebours, pupitre) est le même que depuis la barre.
+    func start(_ mode: RecordingMode) {
+        guard !isAsking, take == nil else { return }
+        // Une barre déjà ouverte est remplacée : son choix est annulé, ce qui libère `isPreparing`.
+        if RecordingPicker.isPresented { RecordingPicker.dismiss() }
+        present(mode: mode)
+    }
+
+    private func present(mode: RecordingMode?) {
         guard !isPreparing, host?.recordingMayStart() == true else { return }
         isPreparing = true
-        RecordingPicker.present(settings: settings) { [weak self] choice in
+        RecordingPicker.present(settings: settings, mode: mode) { [weak self] choice in
             self?.handle(choice)
         }
     }
