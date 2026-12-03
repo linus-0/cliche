@@ -37,7 +37,62 @@ rm -rf "$STAGING" "$DMG"
 mkdir -p "$STAGING"
 cp -R "$APP_DIR" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"
-hdiutil create -volname "$APP_NAME $VERSION" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+VOLUME="$APP_NAME $VERSION"
+
+# Fenêtre soignée : un fond avec une flèche, l'app à gauche, Applications à droite. Si l'une des étapes
+# échoue (Finder injoignable sur une machine sans écran, par exemple), l'image disque reste simple.
+styled_dmg() {
+  local rw="$BUILD_DIR/dmg-travail.dmg" mount=""
+  rm -f "$rw"
+  swift Resources/dmg-background.swift "$STAGING/.background" || return 1
+  hdiutil create -volname "$VOLUME" -srcfolder "$STAGING" -ov -format UDRW -fs HFS+ "$rw" >/dev/null || return 1
+  mount="$(hdiutil attach "$rw" -readwrite -noverify -noautoopen | sed -n 's|^.*\(/Volumes/.*\)$|\1|p' | tail -n 1)"
+  [ -n "$mount" ] || return 1
+  # Les positions sont celles du dessin : voir Resources/dmg-background.swift.
+  if ! osascript >/dev/null <<APPLESCRIPT
+tell application "Finder"
+  tell disk "$(basename "$mount")"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {200, 120, 860, 548}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 128
+    set text size of viewOptions to 13
+    set background picture of viewOptions to file ".background:fond.png"
+    set position of item "$APP_NAME.app" of container window to {170, 190}
+    set position of item "Applications" of container window to {490, 190}
+    update without registering applications
+    delay 1
+    -- Le Finder n'enregistre la taille de la fenêtre qu'à sa fermeture : on la ferme, on la rouvre
+    -- et on redonne la taille, sinon elle se rouvre plus grande que le fond.
+    close
+    open
+    delay 1
+    set the bounds of container window to {200, 120, 860, 548}
+    delay 2
+    close
+  end tell
+end tell
+APPLESCRIPT
+  then
+    hdiutil detach "$mount" -quiet -force || true
+    rm -f "$rw"
+    return 1
+  fi
+  sync
+  hdiutil detach "$mount" -quiet || hdiutil detach "$mount" -quiet -force || return 1
+  hdiutil convert "$rw" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG" >/dev/null || return 1
+  rm -f "$rw"
+}
+
+if ! styled_dmg; then
+  echo "⚠️  Mise en page de la fenêtre impossible ici : image disque simple."
+  rm -rf "$STAGING/.background" "$BUILD_DIR/dmg-travail.dmg" "$DMG"
+  hdiutil create -volname "$VOLUME" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+fi
 rm -rf "$STAGING"
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then

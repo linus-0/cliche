@@ -413,7 +413,7 @@ Tant que les secrets du point 4 ne sont pas en place, cette image disque contien
 ```
 
 - `build.sh` : les deux options se combinent. Si `/Applications` n'est pas accessible en écriture, l'app est installée dans `~/Applications`.
-- `release.sh` : lance `./build.sh --no-install --universal`, puis fabrique `build/Cliche-<version>.dmg` (l'app et un raccourci vers Applications) et `build/version.json`.
+- `release.sh` : lance `./build.sh --no-install --universal`, puis fabrique `build/Cliche-<version>.dmg` et `build/version.json`. La fenêtre de l'image disque montre l'app à gauche, une flèche, et le dossier Applications à droite, sur un fond dessiné par `Resources/dmg-background.swift`. Le script demande au Finder de la mettre en page : macOS peut demander une fois l'autorisation de contrôler le Finder. Si le Finder ne répond pas, l'image disque est fabriquée quand même, sans cette mise en page.
 
 Variables facultatives, à écrire devant la commande :
 
@@ -695,7 +695,7 @@ Sources/Cliche/
     TemporaryFiles.swift          Nettoyage des fichiers de travail
 
 Tests/ClicheTests/                Tests (lancés par ./test.sh)
-Resources/                        Info.plist, droits micro et caméra pour la signature, icône
+Resources/                        Info.plist, droits micro et caméra pour la signature, icône, fond de l'image disque
 build.sh, release.sh, VERSION     Fabrication de l'app et de l'image disque
 .github/workflows/                tests.yml (tests) et release.yml (version à distribuer)
 ```
