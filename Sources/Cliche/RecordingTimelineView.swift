@@ -327,7 +327,10 @@ struct RecordingTimelineView: View {
             commandRow(compact: true)
         }
         .padding(.horizontal, TimelineMetrics.side)
+        // Même en version compacte, la barre ne doit pas élargir la fenêtre : au pire, elle est rognée.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .frame(height: TimelineMetrics.bar)
+        .clipped()
     }
 
     private func commandRow(compact: Bool) -> some View {

@@ -33,6 +33,49 @@ struct ToastMessage: Equatable {
     }
 }
 
+/// Clés sous lesquelles le cadre par défaut (fond, image de fond, marge, coins, ombre, format) est retenu.
+/// Les images gardent les clés d'origine (la capture express les lit) ; les vidéos ont les leurs.
+struct FrameDefaultsKeys {
+    let background: String
+    let backgroundImage: String
+    let padding: String
+    let radius: String
+    let shadow: String
+    let aspect: String
+
+    init(prefix: String) {
+        background = prefix + "background"
+        backgroundImage = prefix + "backgroundImage"
+        padding = prefix + "padding"
+        radius = prefix + "radius"
+        shadow = prefix + "shadow"
+        aspect = prefix + "aspect"
+    }
+
+    var all: [String] { [background, backgroundImage, padding, radius, shadow, aspect] }
+
+    static let image = FrameDefaultsKeys(prefix: "style.")
+    static let video = FrameDefaultsKeys(prefix: "video.style.")
+    /// Posé une fois que les réglages des vidéos existent : ils ne suivent plus ceux des images.
+    static let videoPreparedKey = "video.style.prepared"
+
+    /// À la première vidéo ouverte, son cadre part de celui des images (copie unique), pour que la mise à
+    /// jour ne change pas l'aspect des vidéos. Ensuite, chacun vit sa vie.
+    static func prepareVideoDefaults(in defaults: UserDefaults) {
+        guard !defaults.bool(forKey: videoPreparedKey) else { return }
+        if !video.all.contains(where: { defaults.object(forKey: $0) != nil }) {
+            for (from, to) in zip(image.all, video.all) {
+                if let value = defaults.object(forKey: from) { defaults.set(value, forKey: to) }
+            }
+        }
+        defaults.set(true, forKey: videoPreparedKey)
+    }
+}
+
+extension StyleKind {
+    var frameKeys: FrameDefaultsKeys { self == .image ? .image : .video }
+}
+
 /// Tout ce qu'une annulation doit pouvoir remettre en place.
 struct DocumentSnapshot: Equatable {
     /// Dans le repère de l'image d'origine (avant recadrage) : un recadrage fait entre-temps
@@ -47,13 +90,8 @@ struct DocumentSnapshot: Equatable {
 /// État d'une fenêtre d'édition : la capture, ses annotations et le style du cadre.
 /// Toutes les coordonnées d'annotation sont en pixels de la capture, origine en haut à gauche.
 final class EditorDocument: ObservableObject {
+    /// Style des annotations : commun aux images et aux vidéos (ce sont des habitudes de dessin).
     private enum Keys {
-        static let background = "style.background"
-        static let backgroundImage = "style.backgroundImage"
-        static let padding = "style.padding"
-        static let radius = "style.radius"
-        static let shadow = "style.shadow"
-        static let aspect = "style.aspect"
         static let color = "annotation.color"
         static let size = "annotation.size"
         static let filled = "annotation.filled"
@@ -127,29 +165,33 @@ final class EditorDocument: ObservableObject {
 
     // Cadre
     // Le cadre choisi est retenu pour la capture suivante (sauf quand on rouvre une ancienne capture :
-    // son cadre d'alors ne doit pas devenir celui des prochaines).
+    // son cadre d'alors ne doit pas devenir celui des prochaines). Les images et les vidéos ont chacune
+    // le leur : régler la marge d'une capture ne change pas celle de la prochaine vidéo.
     @Published var background: Background {
-        didSet { remember(background.storageString, Keys.background) }
+        didSet { remember(background.storageString, frameKeys.background) }
     }
     /// Image de fond perso en cours, et son identifiant dans `BackgroundLibrary`.
     @Published var backgroundImage: CGImage?
     @Published private(set) var backgroundImageID: String? {
-        didSet { remember(backgroundImageID, Keys.backgroundImage) }
+        didSet { remember(backgroundImageID, frameKeys.backgroundImage) }
     }
     @Published var padding: Double {
-        didSet { remember(padding, Keys.padding) }
+        didSet { remember(padding, frameKeys.padding) }
     }
     @Published var cornerRadius: Double {
-        didSet { remember(cornerRadius, Keys.radius) }
+        didSet { remember(cornerRadius, frameKeys.radius) }
     }
     @Published var shadow: Double {
-        didSet { remember(shadow, Keys.shadow) }
+        didSet { remember(shadow, frameKeys.shadow) }
     }
     @Published var aspect: AspectPreset {
-        didSet { remember(aspect.rawValue, Keys.aspect) }
+        didSet { remember(aspect.rawValue, frameKeys.aspect) }
     }
     private var remembersStyle = true
     private let defaults: UserDefaults
+    /// Image ou vidéo : dit quel cadre par défaut et quels préréglages servent à ce document.
+    let styleKind: StyleKind
+    private var frameKeys: FrameDefaultsKeys { styleKind.frameKeys }
 
     private func remember(_ value: Any?, _ key: String) {
         if remembersStyle { defaults.set(value, forKey: key) }
@@ -240,11 +282,16 @@ final class EditorDocument: ObservableObject {
         return doc
     }
 
-    /// - Parameter defaults: où retenir le cadre et le style d'annotation pour la capture suivante.
+    /// - Parameter defaults: où retenir le cadre et le style d'annotation pour la capture suivante
+    ///   (le cadre sous les clés des images, ou sous celles des vidéos si `video` est donné).
     init(image: CGImage, pixelScale: CGFloat, video: VideoSource? = nil,
          recording: RecordingEditorState? = nil, recordingInfo: RecordingInfo? = nil, recordingFolder: URL? = nil,
          camera: VideoSource? = nil, soundtracks: [Soundtrack] = [], defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let kind: StyleKind = video == nil ? .image : .video
+        self.styleKind = kind
+        if kind == .video { FrameDefaultsKeys.prepareVideoDefaults(in: defaults) }
+        let frameKeys = kind.frameKeys
         self.camera = camera
         // Le son de la vidéo elle-même (vidéo importée), puis ce qui a été enregistré à côté.
         self.soundtracks = (video.map { Soundtrack.embedded(in: $0) } ?? []) + soundtracks
@@ -265,21 +312,21 @@ final class EditorDocument: ObservableObject {
         self.color = RGBA(hexString: defaults.string(forKey: Keys.color) ?? "") ?? RGBA.annotationPalette[0]
         self.sizeLevel = defaults.object(forKey: Keys.size) as? Int ?? 1
         self.filled = defaults.bool(forKey: Keys.filled)
-        var storedBackground = Background(storage: defaults.string(forKey: Keys.background) ?? "gradient:0")
+        var storedBackground = Background(storage: defaults.string(forKey: frameKeys.background) ?? "gradient:0")
         // L'image de fond perso de la dernière fois, si elle est toujours dans la bibliothèque.
         var storedPicture: (image: CGImage, id: String)?
         if storedBackground == .image {
-            if let id = defaults.string(forKey: Keys.backgroundImage), let picture = BackgroundLibrary.shared.image(id) {
+            if let id = defaults.string(forKey: frameKeys.backgroundImage), let picture = BackgroundLibrary.shared.image(id) {
                 storedPicture = (picture, id)
             } else {
                 storedBackground = .gradient(0)
             }
         }
         self.background = storedBackground
-        self.padding = defaults.object(forKey: Keys.padding) as? Double ?? 64
-        self.cornerRadius = defaults.object(forKey: Keys.radius) as? Double ?? 12
-        self.shadow = defaults.object(forKey: Keys.shadow) as? Double ?? 0.5
-        self.aspect = AspectPreset(rawValue: defaults.string(forKey: Keys.aspect) ?? "") ?? .auto
+        self.padding = defaults.object(forKey: frameKeys.padding) as? Double ?? 64
+        self.cornerRadius = defaults.object(forKey: frameKeys.radius) as? Double ?? 12
+        self.shadow = defaults.object(forKey: frameKeys.shadow) as? Double ?? 0.5
+        self.aspect = AspectPreset(rawValue: defaults.string(forKey: frameKeys.aspect) ?? "") ?? .auto
         self.tool = Tool(rawValue: defaults.string(forKey: Keys.tool) ?? "") ?? .rectangle
         if let storedPicture {
             self.backgroundImage = storedPicture.image

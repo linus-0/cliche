@@ -330,6 +330,7 @@ private func writeRecording(in folder: URL, track: CursorTrack?) throws {
     #expect(reopened.padding == 33 && reopened.background == .gradient(4))
     // Le cadre retrouvé ne devient pas celui des prochaines captures.
     #expect(others.object(forKey: "style.padding") == nil)
+    #expect(others.object(forKey: "video.style.padding") == nil)
     // Et rien n'est à annuler à l'ouverture.
     #expect(!reopened.canUndo)
 }

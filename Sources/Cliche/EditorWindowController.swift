@@ -39,7 +39,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentMinSize = NSSize(width: 980, height: 620)
+        window.contentMinSize = Self.minimumContentSize
 
         if let state = document.recording {
             player = RecordingPlayerController(doc: document, state: state)
@@ -72,7 +72,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         root.onOpenFiles = { [weak self] urls in self?.onOpenFiles?(urls) }
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
-        window.contentView = hosting
+        // Vue SwiftUI posée dans une vue ordinaire : vue de contenu de la fenêtre, NSHostingView remettait
+        // à zéro sa taille minimale à chaque mise à jour, et la fenêtre se laissait réduire à rien.
+        let container = NSView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        window.contentView = container
+        window.contentMinSize = Self.minimumContentSize
         window.setContentSize(Self.idealContentSize(for: document))
         if let screen = Self.targetScreen {
             // Un peu au-dessus du milieu de l'écran, comme le fait `center()`.
@@ -95,16 +102,22 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 
-    private static func idealContentSize(for doc: EditorDocument) -> NSSize {
+    /// Taille minimale du contenu de la fenêtre : la ligne de temps, l'inspecteur, la barre d'outils et
+    /// au moins 300 points d'image en mode « Annoter » (voir `EditorLayout`).
+    static let minimumContentSize = NSSize(width: 980, height: 620)
+
+    static func idealContentSize(for doc: EditorDocument) -> NSSize {
         let screen = targetScreen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let layout = doc.layout()
-        let width = layout.size.width / doc.pixelScale + 54 + 268 + 64
-        let bar = EditorView.timelineHeight(for: doc)
-        let height = layout.size.height / doc.pixelScale + 48 + 64 + bar
-        // Pour une image, la fenêtre est assez haute pour montrer toute la colonne d'outils sans défiler.
-        let minimumHeight: CGFloat = doc.recording == nil ? 700 : 620
-        return NSSize(width: min(max(width, 980), screen.width * 0.92),
-                      height: min(max(height, minimumHeight), screen.height * 0.92))
+        let picture = CGSize(width: layout.size.width / doc.pixelScale, height: layout.size.height / doc.pixelScale)
+        return EditorLayout.idealContentSize(picture: picture, isVideo: doc.recording != nil,
+                                             timelineHeight: EditorView.timelineHeight(for: doc), screen: screen)
+    }
+
+    /// Filet de sécurité : la taille minimale tient même si quelqu'un la remet à zéro.
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let minimum = sender.frameRect(forContentRect: NSRect(origin: .zero, size: Self.minimumContentSize)).size
+        return NSSize(width: max(frameSize.width, minimum.width), height: max(frameSize.height, minimum.height))
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -312,7 +325,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             let sizeIndex = accessory.sizeIndex
             guard response == .OK, let url = panel.url, let self else { return }
             if isVideo, chosen.type == .gif {
-                self.confirmLongGIF { self.exportGIF(to: url) }
+                let quality = chosen.gifQuality ?? .net
+                self.confirmLongGIF(quality: quality) { self.exportGIF(to: url, quality: quality) }
             } else if isVideo {
                 let size = VideoExportSize.allCases.indices.contains(sizeIndex) ? VideoExportSize.allCases[sizeIndex] : .maximum
                 self.exportVideo(to: url, codec: chosen.codec ?? .h264, size: size) { error in
@@ -475,7 +489,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
     }
 
     /// Un GIF long pèse très lourd : au-delà de 30 secondes, on demande confirmation.
-    private func confirmLongGIF(_ proceed: @escaping () -> Void) {
+    private func confirmLongGIF(quality: GIFQuality, _ proceed: @escaping () -> Void) {
         let duration = exportDuration
         guard duration > GIFExporter.comfortableDuration, let window else {
             proceed()
@@ -485,7 +499,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         alert.alertStyle = .warning
         alert.messageText = "Ce GIF risque d'être lourd"
         alert.informativeText = """
-        La vidéo dure \(formatTime(duration)), soit \(Int(duration * GIFExporter.framesPerSecond)) images. \
+        La vidéo dure \(formatTime(duration)), soit \(Int(duration * quality.framesPerSecond)) images. \
         Un GIF aussi long peut dépasser 10 Mo, surtout avec des zooms. Pour une vidéo de cette durée, le MP4 est \
         beaucoup plus léger et de meilleure qualité.
         """
@@ -499,11 +513,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
     }
 
-    private func exportGIF(to url: URL) {
+    private func exportGIF(to url: URL, quality: GIFQuality) {
         guard doc.exportProgress == nil else { return }
         player?.stop()
         doc.exportProgress = 0
-        let exporter = GIFExporter.export(doc, to: url, progress: { [weak self] value in
+        let exporter = GIFExporter.export(doc, to: url, quality: quality, progress: { [weak self] value in
             self?.doc.exportProgress = value
         }, completion: { [weak self] error in
             guard let self else { return }
@@ -575,23 +589,46 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
 // MARK: - Encodage
 
 struct ExportChoice {
+    /// Identifiant stable, mémorisé d'une fois sur l'autre (ne jamais le changer).
+    let id: String
     let title: String
     let type: UTType
     let fileExtension: String
-    let codec: VideoCodec?
+    var codec: VideoCodec? = nil
+    var gifQuality: GIFQuality? = nil
     /// Raison pour laquelle ce format ne peut pas être choisi cette fois-ci (nil : il est disponible).
     var unavailable: String?
 
+    /// Les versions précédentes mémorisaient le rang du format dans ces listes : les premières entrées
+    /// gardent donc leur place, et une nouvelle entrée s'ajoute à la fin.
     static let image = [
-        ExportChoice(title: "PNG — qualité maximale, transparence", type: .png, fileExtension: "png", codec: nil),
-        ExportChoice(title: "JPEG — fichier plus léger", type: .jpeg, fileExtension: "jpg", codec: nil)
+        ExportChoice(id: "png", title: "PNG — qualité maximale, transparence", type: .png, fileExtension: "png"),
+        ExportChoice(id: "jpeg", title: "JPEG — fichier plus léger", type: .jpeg, fileExtension: "jpg")
     ]
 
     static let video = [
-        ExportChoice(title: "MP4 (H.264) — compatible partout", type: .mpeg4Movie, fileExtension: "mp4", codec: .h264),
-        ExportChoice(title: "MP4 (HEVC) — fichier plus léger", type: .mpeg4Movie, fileExtension: "mp4", codec: .hevc),
-        ExportChoice(title: "GIF animé — pour les séquences courtes", type: .gif, fileExtension: "gif", codec: nil)
+        ExportChoice(id: "mp4-h264", title: "MP4 (H.264) — compatible partout", type: .mpeg4Movie,
+                     fileExtension: "mp4", codec: .h264),
+        ExportChoice(id: "mp4-hevc", title: "MP4 (HEVC) — fichier plus léger", type: .mpeg4Movie,
+                     fileExtension: "mp4", codec: .hevc),
+        ExportChoice(id: "gif", title: "GIF animé — net, 15 images/s", type: .gif, fileExtension: "gif",
+                     gifQuality: .net),
+        ExportChoice(id: "gif-leger", title: "GIF animé — léger, 10 images/s", type: .gif, fileExtension: "gif",
+                     gifQuality: .léger)
     ]
+
+    /// Rang dans `choices` du format mémorisé sous `key` : un identifiant, ou (versions précédentes)
+    /// directement un rang. nil si rien de reconnu n'est mémorisé.
+    static func storedIndex(in choices: [ExportChoice], key: String, defaults: UserDefaults = .standard) -> Int? {
+        switch defaults.object(forKey: key) {
+        case let id as String:
+            return choices.firstIndex { $0.id == id }
+        case let number as NSNumber:
+            return choices.indices.contains(number.intValue) ? number.intValue : nil
+        default:
+            return nil
+        }
+    }
 }
 
 enum ImageExport {
@@ -676,10 +713,13 @@ final class FormatAccessory: NSObject {
             button.item(at: index)?.isEnabled = false
         }
         // Le format choisi la dernière fois, sauf s'il est indisponible cette fois-ci.
-        let stored = UserDefaults.standard.integer(forKey: defaultsKey)
+        let stored = ExportChoice.storedIndex(in: choices, key: defaultsKey)
         let available = choices.indices.first { choices[$0].unavailable == nil } ?? 0
-        let usable = choices.indices.contains(stored) && choices[stored].unavailable == nil
-        button.selectItem(at: usable ? stored : available)
+        if let stored, choices[stored].unavailable == nil {
+            button.selectItem(at: stored)
+        } else {
+            button.selectItem(at: available)
+        }
 
         let sizeButton = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26), pullsDown: false)
         sizeButton.addItems(withTitles: sizes)
@@ -722,7 +762,7 @@ final class FormatAccessory: NSObject {
     }
 
     @objc private func formatChanged(_ sender: Any?) {
-        UserDefaults.standard.set(popup.indexOfSelectedItem, forKey: defaultsKey)
+        UserDefaults.standard.set(choice.id, forKey: defaultsKey)
         guard let panel else { return }
         let chosen = choice
         panel.allowedContentTypes = [chosen.type]

@@ -53,16 +53,18 @@ struct RecordingInspector: View {
         // L'onglet retenu peut ne pas exister pour cet enregistrement (pas de son ni de webcam).
         let stored = RecordingInspectorTab(rawValue: storedTab) ?? .zooms
         let tab = tabs.contains(stored) ? stored : .zooms
+        let selection = Binding(get: { tab.rawValue }, set: { storedTab = $0 })
         VStack(spacing: 0) {
-            Picker("Réglages", selection: Binding(get: { tab.rawValue }, set: { storedTab = $0 })) {
-                ForEach(tabs) { tab in
-                    Text(tab == .media ? RecordingInspectorTab.mediaTitle(hasSound: hasSound, hasCamera: hasCamera) : tab.title)
-                        .tag(tab.rawValue)
-                }
+            // Quatre onglets en toutes lettres ne tiennent pas dans les 268 points de la colonne, même en
+            // petit : on passe alors à des onglets de largeur égale, plutôt que de déborder des deux côtés.
+            ViewThatFits(in: .horizontal) {
+                tabPicker(tabs, selection: selection, hasSound: hasSound, hasCamera: hasCamera)
+                tabPicker(tabs, selection: selection, hasSound: hasSound, hasCamera: hasCamera)
+                    .controlSize(.small)
+                InspectorTabStrip(tabs: tabs, selection: selection) { title(of: $0, hasSound: hasSound, hasCamera: hasCamera) }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
             .padding(.vertical, 10)
             Divider()
             ScrollView {
@@ -81,6 +83,57 @@ struct RecordingInspector: View {
         .onChange(of: state.selectedSegmentID) { _, selected in
             if selected != nil { storedTab = RecordingInspectorTab.zooms.rawValue }
         }
+    }
+
+    private func title(of tab: RecordingInspectorTab, hasSound: Bool, hasCamera: Bool) -> String {
+        tab == .media ? RecordingInspectorTab.mediaTitle(hasSound: hasSound, hasCamera: hasCamera) : tab.title
+    }
+
+    private func tabPicker(_ tabs: [RecordingInspectorTab], selection: Binding<String>,
+                           hasSound: Bool, hasCamera: Bool) -> some View {
+        Picker("Réglages", selection: selection) {
+            ForEach(tabs) { tab in
+                Text(title(of: tab, hasSound: hasSound, hasCamera: hasCamera))
+                    .tag(tab.rawValue)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+}
+
+/// Onglets de largeur égale, qui se partagent toute la largeur disponible (le sélecteur segmenté du
+/// système, lui, prend la largeur de ses libellés et déborde quand il y en a quatre).
+private struct InspectorTabStrip: View {
+    let tabs: [RecordingInspectorTab]
+    @Binding var selection: String
+    let title: (RecordingInspectorTab) -> String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs) { tab in
+                let isOn = tab.rawValue == selection
+                Button {
+                    selection = tab.rawValue
+                } label: {
+                    Text(title(tab))
+                        .font(.callout.weight(isOn ? .medium : .regular))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(isOn ? Color.primary.opacity(0.13) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.05)))
     }
 }
 

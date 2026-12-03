@@ -33,7 +33,7 @@ private func exportMovie(_ doc: EditorDocument, to url: URL) async -> Error? {
 @MainActor
 private func exportGIF(_ doc: EditorDocument, to url: URL) async -> Error? {
     await withCheckedContinuation { continuation in
-        GIFExporter.export(doc, to: url, progress: { _ in }, completion: { continuation.resume(returning: $0) })
+        GIFExporter.export(doc, to: url, quality: .net, progress: { _ in }, completion: { continuation.resume(returning: $0) })
     }
 }
 

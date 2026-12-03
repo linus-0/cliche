@@ -99,7 +99,7 @@ Tu peux aussi glisser une image ou une vidéo sur une fenêtre de l'éditeur, ou
 
 ### Après la capture
 
-Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une capture**, tu peux choisir **Copier aussitôt (capture express)** : la capture reçoit le dernier cadre utilisé et part dans le presse-papiers, sans ouvrir l'éditeur. Une petite fenêtre, en bas à droite de l'écran, le confirme pendant 5 secondes. Son bouton **Modifier** ouvre quand même la capture dans l'éditeur.
+Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une capture**, tu peux choisir **Copier aussitôt (capture express)** : la capture reçoit le dernier cadre utilisé pour une capture (pas celui de tes vidéos) et part dans le presse-papiers, sans ouvrir l'éditeur. Une petite fenêtre, en bas à droite de l'écran, le confirme pendant 5 secondes. Son bouton **Modifier** ouvre quand même la capture dans l'éditeur.
 
 **Copier une zone** (⌃⇧7, ou la première ligne du menu de l'icône) fait la même chose pour une zone, quel que soit ce réglage : même cadre, même petite fenêtre avec **Modifier**, et la capture va aussi dans l'historique. Si le réglage est déjà sur *Copier aussitôt*, ⌃⇧1 et ⌃⇧7 font la même chose.
 
@@ -169,13 +169,17 @@ Dans le panneau de droite :
 - **Format** : Automatique, 16:9, 4:3, 1:1, 3:2 ou 9:16.
 - **Style** : le menu **Préréglages** retient sous un nom le fond, la marge, les coins, l'ombre, le format et tes couleurs perso.
 
+Les photos et les vidéos ont chacune leurs réglages : le cadre que tu règles sur une capture sert à la capture suivante, celui que tu règles sur une vidéo (enregistrement d'écran ou vidéo importée, donc aussi tes GIF) sert à la vidéo suivante, sans que l'un change l'autre. Les préréglages aussi sont rangés à part : dans l'éditeur d'images, le menu **Préréglages** ne montre que ceux des captures ; dans l'éditeur vidéo, que ceux des vidéos. **Enregistrer le style actuel…** et **Importer un préréglage…** les rangent dans la liste de l'éditeur ouvert. Tes images de fond et tes couleurs perso, elles, servent partout.
+
+À la mise à jour, rien ne se perd : tes préréglages existants restent ceux des captures, et ils sont copiés une fois dans la liste des vidéos ; ta première vidéo reprend aussi, une fois, le cadre de tes captures. Ensuite, chaque liste et chaque cadre vit sa vie.
+
 Pour donner le même style à toute l'équipe :
 
 1. Règle le cadre, puis **Préréglages › Enregistrer le style actuel…**.
 2. **Préréglages › Exporter pour un collègue** : tu obtiens un fichier `.clichestyle`. L'image de fond est dedans s'il y en a une.
 3. Ton collègue ouvre le même menu, **Importer un préréglage…**, et choisit ce fichier.
 
-Les réglages de fond, de cadre, de couleur et d'outil sont mémorisés d'une capture à l'autre.
+Le fond et le cadre sont mémorisés d'une capture à l'autre, et à part d'une vidéo à l'autre. L'outil, la couleur, la taille et le remplissage des annotations sont communs aux deux : ce sont tes habitudes de dessin.
 
 ### Exporter
 
@@ -279,7 +283,7 @@ L'aperçu lit la vidéo montée. Ce que tu vois est ce qui sera exporté.
 - **Zooms** : pour un enregistrement de Cliché, un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom). Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer. **Zoom** en ajoute un à la tête de lecture. Un clic dans une zone vide de la piste des zooms en ajoute un à cet endroit : au survol, un bloc en pointillé montre où il se placera. **Zooms auto** recrée les zooms automatiques sans toucher aux tiens.
 - **Réglages des zooms** (onglet **Zooms**) : force, durée d'entrée et de sortie, maintien après un clic, suivi de la souris, flou de mouvement. Pour le zoom sélectionné : sa force, sa **Cible** (glisse le cadre sur la mini-carte : le zoom reste alors sur cet endroit) et **Suivre la souris**.
 - **Curseur** : l'afficher ou non, taille, lissage, effet au clic, masquage quand la souris ne bouge plus.
-- **Cadre** : fond, marge, coins, ombre, recadrage, format et préréglages, comme pour une image.
+- **Cadre** : fond, marge, coins, ombre, recadrage, format et préréglages, comme pour une image, mais avec leurs propres réglages : ceux des vidéos ne changent pas ceux des captures, et inversement.
 - **Son** : un volume par bande son (micro, son du Mac, ou le son de la vidéo importée), de 0 à 150 %. À 0 %, la bande son n'est pas dans la vidéo exportée.
 - **Caméra** : afficher la pastille ou non, son coin, sa forme (ronde ou carrée arrondie), sa taille, l'effet miroir.
 
@@ -295,19 +299,19 @@ Les onglets **Curseur**, **Son** et **Caméra** n'apparaissent que s'il y a de q
 ### Exporter
 
 - **Copier** (⌘C) : exporte en MP4 (H.264) et met le fichier dans le presse-papiers, à coller dans Slack, Mail ou le Finder. La définition se choisit dans **Réglages › Export › Vidéos copiées** (1080p au départ).
-- **Enregistrer…** (⌘S) : MP4 (H.264), compatible partout ; MP4 (HEVC), plus léger ; ou GIF animé. Pour un MP4, le menu **Taille** propose : maximale (jusqu'à 4K), 1080p ou 720p.
+- **Enregistrer…** (⌘S) : MP4 (H.264), compatible partout ; MP4 (HEVC), plus léger ; GIF animé **net** (15 images par seconde) ; ou GIF animé **léger** (10 images par seconde, compression plus poussée : un peu moins fluide, à peine moins fin, environ un tiers de moins à télécharger). Le format choisi est retenu pour la fois suivante. Pour un MP4, le menu **Taille** propose : maximale (jusqu'à 4K), 1080p ou 720p.
 - **Partager** : exporte la vidéo, puis ouvre le menu de partage de macOS.
 - **Qualité des MP4** : **Réglages › Export › Qualité des vidéos**. « Équilibrée » (au départ) donne environ 40 Mo par minute en 1080p à 30 images par seconde ; « Légère » la moitié, pour partager ; « Maximale » le double, pour garder le texte fin bien net.
 - Pendant un export, **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
 
 Bon à savoir :
-- un GIF est réduit à 1000 px au plus et à 15 images par seconde, sans le son. Seul ce qui change d'une image à l'autre est enregistré : un écran qui bouge peu donne un GIF léger, mais les zooms et la vue qui suit le curseur redessinent toute l'image et l'alourdissent. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé ;
+- un GIF est réduit à 1000 px au plus et à 15 images par seconde (10 pour le GIF léger), sans le son. Seul ce qui change d'une image à l'autre est enregistré : un écran qui bouge peu donne un GIF léger, mais les zooms et la vue qui suit le curseur redessinent toute l'image et l'alourdissent. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé (net ou léger) ;
 - le fond transparent devient noir, car une vidéo MP4 n'a pas de transparence ;
 - la vidéo exportée est limitée à 4K (3840 × 2160).
 
 ### Ce qui est gardé
 
-- **Tes réglages** : ce que tu règles sert la fois suivante, sans rien avoir à enregistrer. Cela vaut pour le cadre (fond, marge, coins, ombre, format), l'outil et le style des annotations, les zooms et le curseur, la pastille de la caméra (coin, forme, taille, miroir, affichée ou non) et le volume du micro et du son du Mac. Une bande son coupée ne l'est que pour cet enregistrement. Un enregistrement que tu rouvres retrouve ses propres réglages ; seuls ceux que tu y changes deviennent ceux des suivants.
+- **Tes réglages** : ce que tu règles sert la fois suivante, sans rien avoir à enregistrer. Cela vaut pour le cadre (fond, marge, coins, ombre, format), retenu à part pour les captures et pour les vidéos, l'outil et le style des annotations (communs aux captures et aux vidéos), les zooms et le curseur, la pastille de la caméra (coin, forme, taille, miroir, affichée ou non) et le volume du micro et du son du Mac. Une bande son coupée ne l'est que pour cet enregistrement. Un enregistrement que tu rouvres retrouve ses propres réglages ; seuls ceux que tu y changes deviennent ceux des suivants.
 - **Enregistrement de Cliché** : le montage, les annotations, le recadrage et le cadre sont sauvegardés au fil de l'eau dans son dossier. Tu les retrouves à la réouverture.
 - **Vidéo importée** : rien n'est gardé à la fermeture. Exporte avant de fermer la fenêtre.
 
@@ -366,7 +370,7 @@ Tant qu'une fenêtre de Cliché est ouverte, l'app a aussi son icône dans le Do
 Où Cliché range ses fichiers :
 
 - les enregistrements : `~/Movies/Cliché`, ou le dossier choisi dans les Réglages ;
-- l'historique des captures, tes images de fond et tes préréglages de style : `~/Library/Application Support/Cliché`.
+- l'historique des captures, tes images de fond et tes préréglages de style (`Préréglages.json` pour les captures, `Préréglages vidéo.json` pour les vidéos) : `~/Library/Application Support/Cliché`.
 
 ---
 
@@ -615,6 +619,8 @@ Lance `xcode-select --install`.
 
 Les arguments sont passés à `swift test`, par exemple `./test.sh --filter comparaisonDesVersions`.
 
+Pour mesurer le poids des GIF sur un vrai enregistrement : `CLICHE_GIF_ENREGISTREMENT=<copie du dossier> CLICHE_GIF_ESSAIS="15:5,10:8" ./test.sh --filter gifMesureSurUnEnregistrement` (images par seconde : perte ; `CLICHE_GIF_DOSSIER=…` pour garder les GIF). Travaille sur une copie : le montage peut y être réécrit.
+
 Les tests se lancent aussi tout seuls sur GitHub Actions, à chaque push, sur n'importe quelle branche (workflow « Tests » : compilation, puis tests, sur une machine macOS). Un nouveau push sur la même branche annule l'exécution précédente. Le dépôt est privé : chaque exécution consomme des minutes GitHub Actions.
 
 Ce sont les seules vérifications automatiques : la compilation et les tests unitaires. Ils ne remplacent pas un essai de l'app sur un Mac.
@@ -712,7 +718,7 @@ Relance ensuite `./build.sh`.
 - Une version non signée est bloquée par macOS au premier lancement (voir « 3. Chez un collègue, avec une version non signée »).
 - En mode **Fenêtre** ou **Page web**, la vidéo ne montre ni les menus ni les fenêtres secondaires de l'app filmée.
 - **Capturer la page web** ne prend que la partie visible de la page.
-- Un GIF est limité à 1000 px et 15 images par seconde, sans le son, et refusé au-delà de 90 secondes.
+- Un GIF est limité à 1000 px et 15 images par seconde (10 pour le GIF léger), sans le son, et refusé au-delà de 90 secondes.
 - Les fichiers MKV, WebM, AVI… ont besoin de ffmpeg.
 - Une vidéo importée n'a ni curseur redessiné ni zooms automatiques, et son montage n'est pas gardé à la fermeture.
 - En vidéo, l'export est limité à 4K et le fond transparent devient noir.

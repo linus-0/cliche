@@ -238,29 +238,66 @@ struct VideoAnnotationBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            // Les réglages gardent leur taille (sinon « Remplir » perdait son libellé) ; c'est ce qui suit qui
+            // se raccourcit quand la place manque.
             AnnotationStyleControls(doc: doc, showsHint: false)
+                .fixedSize()
             Spacer(minLength: 8)
             if let selected = doc.selected {
-                Menu {
-                    Button("Pendant toute la vidéo") { doc.clearSelectedTiming() }
-                    Divider()
-                    Button("Apparaît ici (\(formatTime(doc.displayTime(forSource: doc.currentTime))))") { doc.setSelectedStartHere() }
-                    Button("Disparaît ici (\(formatTime(doc.displayTime(forSource: doc.currentTime))))") { doc.setSelectedEndHere() }
-                } label: {
-                    Label(Self.summary(of: selected, in: doc), systemImage: "clock")
+                // Libellé complet, puis abrégé, puis l'horloge seule : le menu ne doit jamais élargir la fenêtre.
+                ViewThatFits(in: .horizontal) {
+                    timingMenu(Label(Self.summary(of: selected, in: doc), systemImage: "clock"))
+                    timingMenu(Label(Self.shortSummary(of: selected, in: doc), systemImage: "clock"))
+                    timingMenu(Image(systemName: "clock"))
                 }
-                .fixedSize()
-                .help("Choisir le passage de la vidéo pendant lequel cette annotation est visible. On peut aussi tirer les bords de sa barre, dans la ligne de temps.")
             } else {
-                Text("L'image est montrée sans zoom ni curseur ; dans la vidéo, les annotations suivent l'image.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help("Sélectionne une annotation pour choisir quand elle apparaît et disparaît.")
+                ViewThatFits(in: .horizontal) {
+                    hint("L'image est montrée sans zoom ni curseur ; dans la vidéo, les annotations suivent l'image.")
+                    hint("Image sans zoom ni curseur")
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .help("Sélectionne une annotation pour choisir quand elle apparaît et disparaît.")
             }
         }
         .padding(.horizontal, 14)
+        // Si les couleurs perso sont nombreuses et la fenêtre étroite, la barre est rognée à droite
+        // au lieu d'élargir toute la fenêtre (et de pousser outils et réglages hors de l'écran).
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .frame(height: 40)
+        .clipped()
+    }
+
+    private func timingMenu<Title: View>(_ title: Title) -> some View {
+        Menu {
+            Button("Pendant toute la vidéo") { doc.clearSelectedTiming() }
+            Divider()
+            Button("Apparaît ici (\(formatTime(doc.displayTime(forSource: doc.currentTime))))") { doc.setSelectedStartHere() }
+            Button("Disparaît ici (\(formatTime(doc.displayTime(forSource: doc.currentTime))))") { doc.setSelectedEndHere() }
+        } label: {
+            title
+        }
+        .fixedSize()
+        .help("Choisir le passage de la vidéo pendant lequel cette annotation est visible. On peut aussi tirer les bords de sa barre, dans la ligne de temps.")
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    /// Version courte du passage : « 0:02,0 – 0:05,5 », « Dès 0:02,0 », « → 0:05,5 », « Toujours ».
+    static func shortSummary(of annotation: Annotation, in doc: EditorDocument) -> String {
+        let start = annotation.start.map { formatTime(doc.displayTime(forSource: $0)) }
+        let end = annotation.end.map { formatTime(doc.displayTime(forSource: $0)) }
+        switch (start, end) {
+        case (let start?, let end?): return "\(start) – \(end)"
+        case (let start?, nil): return "Dès \(start)"
+        case (nil, let end?): return "→ \(end)"
+        case (nil, nil): return "Toujours"
+        }
     }
 
     /// « Toute la vidéo », « De 0:02,0 à 0:05,5 », « Dès 0:02,0 », « Jusqu'à 0:05,5 » (instants de la vidéo montée).
@@ -572,7 +609,13 @@ struct InspectorView: View {
 struct FrameInspector: View {
     @ObservedObject var doc: EditorDocument
     @ObservedObject private var backgrounds = BackgroundLibrary.shared
-    @ObservedObject private var presets = StylePresetStore.shared
+    // Les images et les vidéos ont chacune leurs préréglages : le menu ne montre que ceux du document.
+    @ObservedObject private var imagePresets = StylePresetStore.images
+    @ObservedObject private var videoPresets = StylePresetStore.videos
+
+    private var presets: StylePresetStore {
+        doc.styleKind == .image ? imagePresets : videoPresets
+    }
 
     private let columns = Array(repeating: GridItem(.fixed(40), spacing: 8), count: 5)
 
@@ -619,7 +662,9 @@ struct FrameInspector: View {
             } label: {
                 Label(currentPreset?.name ?? "Préréglages", systemImage: "paintpalette")
             }
-            .help("Un préréglage retient le fond, la marge, les coins, l'ombre, le format et tes couleurs perso. Exporte-le pour que toute l'équipe ait le même rendu.")
+            .help(doc.styleKind == .image
+                  ? "Préréglages des captures (les vidéos ont les leurs). Un préréglage retient le fond, la marge, les coins, l'ombre, le format et tes couleurs perso. Exporte-le pour que toute l'équipe ait le même rendu."
+                  : "Préréglages des vidéos (les captures ont les leurs). Un préréglage retient le fond, la marge, les coins, l'ombre, le format et tes couleurs perso. Exporte-le pour que toute l'équipe ait le même rendu.")
         }
     }
 
@@ -682,11 +727,11 @@ struct FrameInspector: View {
                         setBackground(.gradient(index))
                     }
                 }
-                ForEach(RGBA.backgroundSolids.indices, id: \.self) { index in
-                    BackgroundSwatch(background: .solid(RGBA.backgroundSolids[index]),
-                                     picture: nil,
-                                     isOn: doc.background == .solid(RGBA.backgroundSolids[index])) {
-                        setBackground(.solid(RGBA.backgroundSolids[index]))
+                // Identifiés par leur couleur : avec leur rang (0, 1, 2), ils portaient les mêmes
+                // identifiants que les trois premiers dégradés, et la grille ne les affichait pas.
+                ForEach(RGBA.backgroundSolids, id: \.hexString) { color in
+                    BackgroundSwatch(background: .solid(color), picture: nil, isOn: doc.background == .solid(color)) {
+                        setBackground(.solid(color))
                     }
                 }
                 // Images de fond perso : gardées d'une capture à l'autre.

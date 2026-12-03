@@ -120,6 +120,13 @@ final class BackgroundLibrary: ObservableObject {
 
 // MARK: - Préréglages de style
 
+/// Les images (captures) et les vidéos (enregistrements, vidéos importées, GIF) ont chacune leur cadre
+/// par défaut et leur liste de préréglages. Les couleurs perso et les images de fond restent communes.
+enum StyleKind {
+    case image
+    case video
+}
+
 /// Un style nommé : le cadre (fond, marge, coins, ombre, format) et, si on veut, les couleurs d'annotation perso.
 struct StylePreset: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -144,9 +151,19 @@ enum StylePresetError: LocalizedError {
     }
 }
 
+/// Une liste de préréglages, gardée dans un fichier. Les images gardent le fichier d'origine
+/// (« Préréglages.json », toujours lu par les anciennes versions) ; les vidéos ont le leur.
 final class StylePresetStore: ObservableObject {
-    static let shared = StylePresetStore(file: AppSupport.base.appendingPathComponent("Préréglages.json"),
-                                         backgrounds: .shared)
+    static let images = StylePresetStore(file: imagesFile, backgrounds: .shared)
+    /// À la première ouverture, la liste des vidéos part d'une copie de celle des images : personne ne perd
+    /// ses préréglages. Ensuite les deux listes sont indépendantes.
+    static let videos = StylePresetStore(file: AppSupport.base.appendingPathComponent("Préréglages vidéo.json"),
+                                         backgrounds: .shared, seededFrom: imagesFile)
+    private static var imagesFile: URL { AppSupport.base.appendingPathComponent("Préréglages.json") }
+
+    static func shared(for kind: StyleKind) -> StylePresetStore {
+        kind == .image ? images : videos
+    }
 
     static let fileExtension = "clichestyle"
     static var fileType: UTType { UTType(filenameExtension: fileExtension) ?? .json }
@@ -155,12 +172,26 @@ final class StylePresetStore: ObservableObject {
     private let file: URL
     private let backgrounds: BackgroundLibrary
 
-    init(file: URL, backgrounds: BackgroundLibrary) {
+    /// - Parameter seededFrom: si `file` n'existe pas encore, la liste part une fois de celle de ce fichier
+    ///   (copie écrite aussitôt, même vide : la copie n'a lieu qu'une fois).
+    init(file: URL, backgrounds: BackgroundLibrary, seededFrom seed: URL? = nil) {
         self.file = file
         self.backgrounds = backgrounds
-        if let data = try? Data(contentsOf: file), let stored = try? JSONDecoder().decode([StylePreset].self, from: data) {
-            presets = stored
+        if FileManager.default.fileExists(atPath: file.path) {
+            presets = Self.read(file) ?? []
+        } else if let seed {
+            presets = (Self.read(seed) ?? []).map { preset in
+                var copy = preset
+                copy.id = UUID()
+                return copy
+            }
+            persist()
         }
+    }
+
+    private static func read(_ file: URL) -> [StylePreset]? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode([StylePreset].self, from: data)
     }
 
     /// Enregistre un style sous ce nom. Un préréglage du même nom est remplacé.
@@ -197,7 +228,8 @@ final class StylePresetStore: ObservableObject {
         return try? encoder.encode(content)
     }
 
-    /// Lit un fichier de préréglage : son image de fond rejoint la bibliothèque, le style la liste.
+    /// Lit un fichier de préréglage : son image de fond rejoint la bibliothèque, le style cette liste.
+    /// Le format n'a pas changé : un fichier exporté par une ancienne version s'importe tel quel.
     @discardableResult
     func importData(_ data: Data) throws -> StylePreset {
         guard let content = try? JSONDecoder().decode(StylePresetFile.self, from: data) else {

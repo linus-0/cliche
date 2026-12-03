@@ -1,6 +1,36 @@
 import AVFoundation
 import CoreGraphics
 
+/// Réglage d'un export GIF : net (fluide, fidèle) ou léger (moins d'images, compression plus poussée).
+enum GIFQuality: String, CaseIterable {
+    case net
+    case léger
+
+    /// Images par seconde.
+    var framesPerSecond: Double {
+        switch self {
+        case .net: 15
+        case .léger: 10
+        }
+    }
+
+    /// Compression avec perte (voir `GIFEncoder.Options.lossy`). Mesuré sur un enregistrement de 10 s avec
+    /// zooms : net 5,4 Mo ; léger 3,4 Mo. Au-delà de 8, le gain est faible (perte 12 : 3,2 Mo) et des restes
+    /// de texte défilé restent visibles sur un fond sombre.
+    var lossy: Double {
+        switch self {
+        case .net: 5
+        case .léger: 8
+        }
+    }
+
+    var options: GIFEncoder.Options {
+        var options = GIFEncoder.Options.standard
+        options.lossy = lossy
+        return options
+    }
+}
+
 /// Export d'une vidéo montée en GIF animé, avec notre propre encodeur (`GIFEncoder`) : une palette
 /// pour toute la vidéo, et chaque image ne contient que ce qui a changé. Une vidéo d'écran
 /// (fenêtres, texte, curseur) donne ainsi un fichier léger ; une vidéo qui bouge partout reste lourde.
@@ -9,7 +39,6 @@ import CoreGraphics
 /// toutes les images, encodées et écrites au fur et à mesure (rien n'est gardé en mémoire).
 final class GIFExporter {
     static let maxSize: (CGFloat, CGFloat) = (1000, 1000)
-    static let framesPerSecond = 15.0
     /// Au-delà, on prévient : le fichier devient lourd.
     static let comfortableDuration = 30.0
     /// Au-delà, on refuse. (Les images ne sont plus gardées en mémoire : cette limite pourrait être
@@ -22,6 +51,8 @@ final class GIFExporter {
     private let url: URL
     private let frameTimes: [NSValue]
     private let sampleTimes: [NSValue]
+    private let framesPerSecond: Double
+    private let options: GIFEncoder.Options
     private let progress: (Double) -> Void
     private let completion: (Error?) -> Void
     private var cancelled = false
@@ -35,11 +66,14 @@ final class GIFExporter {
     private var handled = 0
 
     private init(generator: AVAssetImageGenerator, url: URL, frameTimes: [NSValue], sampleTimes: [NSValue],
+                 framesPerSecond: Double, options: GIFEncoder.Options,
                  progress: @escaping (Double) -> Void, completion: @escaping (Error?) -> Void) {
         self.generator = generator
         self.url = url
         self.frameTimes = frameTimes
         self.sampleTimes = sampleTimes
+        self.framesPerSecond = framesPerSecond
+        self.options = options
         self.progress = progress
         self.completion = completion
     }
@@ -54,6 +88,19 @@ final class GIFExporter {
     @discardableResult
     static func export(_ doc: EditorDocument,
                        to url: URL,
+                       quality: GIFQuality,
+                       progress: @escaping (Double) -> Void,
+                       completion: @escaping (Error?) -> Void) -> GIFExporter? {
+        export(doc, to: url, framesPerSecond: quality.framesPerSecond, options: quality.options,
+               progress: progress, completion: completion)
+    }
+
+    /// Variante aux réglages libres, pour comparer des réglages (tests, mesures).
+    @discardableResult
+    static func export(_ doc: EditorDocument,
+                       to url: URL,
+                       framesPerSecond: Double,
+                       options: GIFEncoder.Options,
                        progress: @escaping (Double) -> Void,
                        completion: @escaping (Error?) -> Void) -> GIFExporter? {
         do {
@@ -79,6 +126,7 @@ final class GIFExporter {
             generator.requestedTimeToleranceAfter = .zero
             let exporter = GIFExporter(generator: generator, url: url,
                                        frameTimes: (0..<count).map(time), sampleTimes: sampleIndices.map(time),
+                                       framesPerSecond: framesPerSecond, options: options,
                                        progress: progress, completion: completion)
             exporter.samplePalette()
             return exporter
@@ -125,7 +173,8 @@ final class GIFExporter {
             }
             let file = try FileHandle(forWritingTo: url)
             self.file = file
-            encoder = GIFEncoder(width: frame.width, height: frame.height, palette: builtPalette) { data in
+            encoder = GIFEncoder(width: frame.width, height: frame.height, palette: builtPalette,
+                                 options: options) { data in
                 try file.write(contentsOf: data)
             }
         } catch {
@@ -134,7 +183,7 @@ final class GIFExporter {
             return
         }
 
-        let step = 1 / Self.framesPerSecond
+        let step = 1 / framesPerSecond
         var remaining = frameTimes.count
         generator.generateCGImagesAsynchronously(forTimes: frameTimes) { [self] _, image, _, result, error in
             if cancelled, result != .cancelled { generator.cancelAllCGImageGeneration() }

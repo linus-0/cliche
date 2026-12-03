@@ -178,7 +178,7 @@ enum Diagnostic {
 
             let gif = folder.appendingPathComponent("export.gif")
             let gifError: Error? = await withCheckedContinuation { continuation in
-                GIFExporter.export(doc, to: gif, progress: { _ in }, completion: { continuation.resume(returning: $0) })
+                GIFExporter.export(doc, to: gif, quality: .net, progress: { _ in }, completion: { continuation.resume(returning: $0) })
             }
             if let gifError {
                 lines.append("Chaîne : export GIF en échec — \(gifError.localizedDescription)")

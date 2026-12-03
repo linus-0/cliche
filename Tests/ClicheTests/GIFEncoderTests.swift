@@ -373,9 +373,10 @@ private func renderedFrames(_ rendered: RenderComposition) -> AVAssetImageGenera
 }
 
 @MainActor
-private func exportWithCliche(_ doc: EditorDocument, to url: URL) async -> Error? {
+private func exportWithCliche(_ doc: EditorDocument, to url: URL, quality: GIFQuality = .net) async -> Error? {
     await withCheckedContinuation { continuation in
-        GIFExporter.export(doc, to: url, progress: { _ in }, completion: { continuation.resume(returning: $0) })
+        GIFExporter.export(doc, to: url, quality: quality, progress: { _ in },
+                           completion: { continuation.resume(returning: $0) })
     }
 }
 
@@ -426,7 +427,7 @@ private func exportWithCliche(_ doc: EditorDocument, to url: URL) async -> Error
 
     // Relu image par image : la bonne durée, et chaque instant ressemble à l'image source.
     let decoded = try decodeGIF(try Data(contentsOf: after))
-    let fps = GIFExporter.framesPerSecond
+    let fps = GIFQuality.net.framesPerSecond
     let count = Int((video.duration * fps).rounded(.down))
     #expect(abs(decoded.delays.reduce(0, +) - Double(count) / fps) < 0.011, "durée : \(decoded.delays.reduce(0, +))")
     let rendered = try VideoRenderer.makeComposition(doc, maxSize: GIFExporter.maxSize)
@@ -444,4 +445,95 @@ private func exportWithCliche(_ doc: EditorDocument, to url: URL) async -> Error
         // Une traînée du curseur (flèche noire bordée de blanc) ferait quelques centaines de pixels très faux.
         #expect(stats.mean < 3 && stats.outliers < 0.0001, "image \(index) : écart moyen \(stats.mean), très faux \(stats.outliers)")
     }
+}
+
+/// Le profil « léger » donne un fichier nettement plus petit que le profil « net », pour la même durée.
+@MainActor
+@Test func gifLegerPlusPetitQueNetEtMemeDuree() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = "cliche-tests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let scene = ScreenScene(width: 1160, height: 680, duration: 2, framed: false)
+    let movie = folder.appendingPathComponent("ecran.mov")
+    try await makeScreenMovie(scene, at: movie)
+    let (video, first) = try await VideoSource.load(url: movie)
+    let doc = EditorDocument(image: first, pixelScale: 1, video: video, defaults: defaults)
+    doc.trimEnd = video.duration
+
+    var sizes: [GIFQuality: Int] = [:], durations: [GIFQuality: Double] = [:]
+    for quality in GIFQuality.allCases {
+        let url = folder.appendingPathComponent("\(quality.rawValue).gif")
+        let failure = await exportWithCliche(doc, to: url, quality: quality)
+        #expect(failure == nil, "export \(quality) en échec : \(failure?.localizedDescription ?? "")")
+        sizes[quality] = try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        durations[quality] = try decodeGIF(try Data(contentsOf: url)).delays.reduce(0, +)
+    }
+    let net = try #require(sizes[.net]), light = try #require(sizes[.léger])
+    print("GIF 2 s : net \(net / 1024) Ko, léger \(light / 1024) Ko (÷\(String(format: "%.2f", Double(net) / Double(light))))")
+    #expect(Double(light) < 0.85 * Double(net), "léger \(light) octets, net \(net) octets")
+    let netDuration = try #require(durations[.net]), lightDuration = try #require(durations[.léger])
+    #expect(abs(netDuration - 2) < 0.011, "durée nette : \(netDuration)")
+    #expect(abs(lightDuration - netDuration) < 0.011, "durées : net \(netDuration), léger \(lightDuration)")
+}
+
+/// Mesure sur un vrai enregistrement (rien sans `CLICHE_GIF_ENREGISTREMENT=<dossier>`, à donner sur une
+/// COPIE : le montage peut y être réécrit). `CLICHE_GIF_ESSAIS="15:5,10:12"` : réglages à comparer
+/// (images par seconde : perte), par défaut les deux profils.
+@MainActor
+@Test func gifMesureSurUnEnregistrement() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let path = environment["CLICHE_GIF_ENREGISTREMENT"] else { return }
+    let suite = "cliche-tests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let doc = try await EditorDocument.recording(in: URL(fileURLWithPath: path), defaults: defaults)
+    let trials: [(Double, Double)] = environment["CLICHE_GIF_ESSAIS"].map { text in
+        text.split(separator: ",").compactMap { item -> (Double, Double)? in
+            let parts = item.split(separator: ":").compactMap { Double($0) }
+            return parts.count == 2 ? (parts[0], parts[1]) : nil
+        }
+    } ?? GIFQuality.allCases.map { ($0.framesPerSecond, $0.lossy) }
+    let output = URL(fileURLWithPath: environment["CLICHE_GIF_DOSSIER"] ?? NSTemporaryDirectory())
+    for (fps, lossy) in trials {
+        var options = GIFEncoder.Options.standard
+        options.lossy = lossy
+        let url = output.appendingPathComponent("mesure-\(Int(fps))ips-perte\(Int(lossy)).gif")
+        let started = Date()
+        let failure: Error? = await withCheckedContinuation { continuation in
+            GIFExporter.export(doc, to: url, framesPerSecond: fps, options: options, progress: { _ in },
+                               completion: { continuation.resume(returning: $0) })
+        }
+        #expect(failure == nil)
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let duration = (try? decodeGIF(try Data(contentsOf: url)).delays.reduce(0, +)) ?? 0
+        print("Mesure \(Int(fps)) i/s, perte \(Int(lossy)) : \(size / 1024) Ko, "
+              + "\(String(format: "%.2f", duration)) s, \(String(format: "%.1f", Date().timeIntervalSince(started))) s de calcul")
+    }
+}
+
+/// Le format mémorisé : un identifiant, ou le rang qu'écrivaient les versions précédentes (qui garde son sens).
+@Test func formatExporteMemoriseParIdentifiantEtAncienRang() throws {
+    let suite = "cliche-tests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let video = ExportChoice.video, key = "export.videoFormat"
+    #expect(ExportChoice.storedIndex(in: video, key: key, defaults: defaults) == nil)
+    // Anciennes valeurs : 0 H.264, 1 HEVC, 2 GIF (celui d'avant, devenu « net »).
+    defaults.set(2, forKey: key)
+    #expect(ExportChoice.storedIndex(in: video, key: key, defaults: defaults).map { video[$0].gifQuality } == .net)
+    defaults.set(1, forKey: key)
+    #expect(ExportChoice.storedIndex(in: video, key: key, defaults: defaults).map { video[$0].codec } == .hevc)
+    defaults.set(9, forKey: key)
+    #expect(ExportChoice.storedIndex(in: video, key: key, defaults: defaults) == nil)
+    defaults.set("gif-leger", forKey: key)
+    #expect(ExportChoice.storedIndex(in: video, key: key, defaults: defaults).map { video[$0].gifQuality } == .léger)
+    defaults.set("inconnu", forKey: key)
+    #expect(ExportChoice.storedIndex(in: video, key: key, defaults: defaults) == nil)
+    defaults.set(1, forKey: "export.format")
+    #expect(ExportChoice.storedIndex(in: ExportChoice.image, key: "export.format", defaults: defaults)
+        .map { ExportChoice.image[$0].id } == "jpeg")
+    #expect(Set(video.map(\.id)).count == video.count)
 }
