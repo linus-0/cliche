@@ -883,6 +883,38 @@ final class RecordingEditorState: ObservableObject {
         return segment
     }
 
+    /// Longueur d'un zoom ajouté d'un clic dans la piste des zooms, en secondes.
+    static let clickedZoomLength = 2.0
+
+    /// Bords (temps source) du zoom qu'un clic à l'instant de sortie `time` ajouterait : centré sur cet instant,
+    /// glissé contre un voisin ou un bout de la vidéo s'il dépasse, raccourci si la place manque.
+    /// Nil dans un zoom existant, ou s'il n'y a pas la place minimale.
+    func zoomRange(centeredAtOutput time: Double) -> ClosedRange<Double>? {
+        let source = timeline.sourceTime(output: time)
+        let free = freeRange(around: source)
+        let room = free.upperBound - free.lowerBound
+        guard room >= Self.minimumZoomLength else { return nil }
+        let length = min(Self.clickedZoomLength, room)
+        let start = max(free.lowerBound, min(source - length / 2, free.upperBound - length))
+        return start...(start + length)
+    }
+
+    /// Ajoute un zoom manuel autour de l'instant de sortie `time` (clic dans la piste des zooms) et le sélectionne.
+    /// Il vise l'endroit où se trouvait la souris à cet instant. Renvoie nil s'il n'y a pas la place.
+    @discardableResult
+    func addZoom(centeredAtOutput time: Double) -> ZoomSegment? {
+        guard let range = zoomRange(centeredAtOutput: time) else { return nil }
+        let focus = track.rawPosition(at: timeline.sourceTime(output: time)) ?? CGPoint(x: 0.5, y: 0.5)
+        let segment = ZoomSegment(start: range.lowerBound, end: range.upperBound, scale: edit.zoom.scale,
+                                  followsCursor: hasCursor,
+                                  centerX: min(max(focus.x, 0), 1), centerY: min(max(focus.y, 0), 1))
+        registerUndo()
+        edit.segments.append(segment)
+        edit.segments.sort { $0.start < $1.start }
+        selectedSegmentID = segment.id
+        return segment
+    }
+
     func removeZoom(_ id: UUID) {
         guard let index = edit.segments.firstIndex(where: { $0.id == id }) else { return }
         registerUndo()

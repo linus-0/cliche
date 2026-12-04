@@ -15,7 +15,11 @@ enum RecordingPicker {
 
     /// Affiche la barre de choix. `completion` est appelé une seule fois : le choix, ou nil si l'utilisateur annule.
     /// Si une barre est déjà affichée, elle est d'abord fermée (son completion reçoit nil).
-    static func present(settings: AppSettings = .shared, completion: @escaping (RecordingChoice?) -> Void) {
+    /// - Parameter mode: mode déjà choisi (menu de l'icône › Enregistrer ▸) : pas de barre, on passe
+    ///   directement au tracé de la zone ou au choix de la fenêtre, avec le micro, le son du Mac et la caméra
+    ///   retenus la dernière fois. nil : la barre demande le mode.
+    static func present(settings: AppSettings = .shared, mode: RecordingMode? = nil,
+                        completion: @escaping (RecordingChoice?) -> Void) {
         dismiss()
         guard let screen = RecordingScreenSpace.screenUnderMouse() else {
             completion(nil) // aucun écran branché
@@ -23,7 +27,7 @@ enum RecordingPicker {
         }
         let session = PickerSession(screen: screen, settings: settings, completion: completion)
         self.session = session
-        session.start()
+        session.start(mode: mode)
     }
 
     static var isPresented: Bool { session != nil }
@@ -40,7 +44,8 @@ enum RecordingPicker {
 
 // MARK: - Déroulé d'un choix
 
-private enum PickerMode: CaseIterable, Identifiable {
+/// Ce qu'on enregistre : les quatre boutons de la barre, et les éléments du menu de l'icône › Enregistrer ▸.
+enum RecordingMode: CaseIterable, Identifiable {
     case display, window, area, webPage
 
     var id: Self { self }
@@ -60,6 +65,16 @@ private enum PickerMode: CaseIterable, Identifiable {
         case .window: return "macwindow"
         case .area: return "rectangle.dashed"
         case .webPage: return "globe"
+        }
+    }
+
+    /// Titre dans les menus, calqué sur celui des captures (« Capturer une zone » ↔ « Enregistrer une zone »).
+    var menuTitle: String {
+        switch self {
+        case .display: return "Enregistrer l'écran entier"
+        case .window: return "Enregistrer une fenêtre"
+        case .area: return "Enregistrer une zone"
+        case .webPage: return "Enregistrer la page web"
         }
     }
 
@@ -100,7 +115,7 @@ private final class PickerSession {
         self.completion = completion
     }
 
-    func start() {
+    func start(mode: RecordingMode? = nil) {
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp = front
@@ -114,7 +129,13 @@ private final class PickerSession {
         }
         options.onCameraChanged = { [weak self] in self?.updateCameraPreview() }
         options.onLayoutChanged = { [weak self] in self?.resizeBar() }
-        showBar()
+        if let mode {
+            // Mode déjà choisi : pas de barre. Écran entier et page web se terminent aussitôt ; la zone et la
+            // fenêtre ouvrent leur sélection, avec la pastille de la caméra si elle est retenue.
+            choose(mode)
+        } else {
+            showBar()
+        }
         updateCameraPreview()
     }
 
@@ -205,7 +226,7 @@ private final class PickerSession {
         previewDevice = nil
     }
 
-    private func choose(_ mode: PickerMode) {
+    private func choose(_ mode: RecordingMode) {
         switch mode {
         case .display: finish(.display(screen))
         case .webPage: finish(.webPage)
@@ -348,13 +369,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 private struct PickerBarView: View {
     @ObservedObject var options: PickerOptionsModel
     @ObservedObject var settings: AppSettings
-    let onChoose: (PickerMode) -> Void
+    let onChoose: (RecordingMode) -> Void
     let onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 4) {
-                ForEach(PickerMode.allCases) { mode in
+                ForEach(RecordingMode.allCases) { mode in
                     Button { onChoose(mode) } label: {
                         VStack(spacing: 7) {
                             Image(systemName: mode.symbol)
@@ -528,7 +549,9 @@ private final class AreaSelection {
     func show() {
         let mouse = NSEvent.mouseLocation
         var underMouse: RecordingKeyPanel?
-        for screen in NSScreen.screens {
+        // La zone de la dernière fois, ramenée dans un écran s'ils ont changé depuis.
+        let proposal = lastArea.flatMap { RecordingAreaMemory.proposal(for: $0, screens: NSScreen.screens.map(\.globalFrame)) }
+        for (index, screen) in NSScreen.screens.enumerated() {
             // Une fenêtre par écran, posée exactement sur son cadre (repère Cocoa).
             // Juste sous les menus : au-dessus du Dock et de la barre des menus, mais le menu « Taille » et
             // les bulles d'aide s'ouvrent par-dessus le voile.
@@ -536,10 +559,10 @@ private final class AreaSelection {
             // Dit explicitement : la fenêtre reçoit aussi les clics dans ses parties transparentes.
             panel.ignoresMouseEvents = false
             panel.onEscape = { [weak self] in self?.onCancel() }
-            // La zone de la dernière fois, si elle tient dans cet écran (repère de la vue : coin haut gauche de l'écran).
+            // La zone de la dernière fois, sur son écran (repère de la vue : coin haut gauche de l'écran).
             var initial: CGRect?
-            if let lastArea, screen.globalFrame.insetBy(dx: -0.5, dy: -0.5).contains(lastArea) {
-                initial = lastArea.offsetBy(dx: -screen.globalFrame.minX, dy: -screen.globalFrame.minY)
+            if let proposal, proposal.screen == index {
+                initial = proposal.area.offsetBy(dx: -screen.globalFrame.minX, dy: -screen.globalFrame.minY)
             }
             let view = AreaSelectionView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen, initial: initial)
             view.autoresizingMask = [.width, .height]
@@ -573,6 +596,34 @@ private final class AreaSelection {
         panels.removeAll()
         views.removeAll()
         NSCursor.arrow.set()
+    }
+}
+
+/// La zone enregistrée la dernière fois (`AppSettings.lastRecordingArea`), reproposée à la suivante.
+enum RecordingAreaMemory {
+    /// Écran (indice dans `screens`, cadres en coordonnées globales) et zone à reproposer ; nil s'il n'y a
+    /// pas d'écran ou si la zone ne peut plus faire 64 × 64 points.
+    /// La zone qui tient toujours dans un écran est reprise telle quelle. Sinon (écran débranché, définition
+    /// plus petite), elle va sur l'écran qu'elle recouvre le plus (le premier si aucun), réduite à sa taille
+    /// s'il le faut, et poussée à l'intérieur.
+    static func proposal(for area: CGRect, screens: [CGRect],
+                         minimumSide: CGFloat = 64) -> (screen: Int, area: CGRect)? {
+        guard !screens.isEmpty, area.width >= 1, area.height >= 1 else { return nil }
+        if let index = screens.firstIndex(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(area) }) {
+            return (index, area)
+        }
+        func overlap(_ screen: CGRect) -> CGFloat {
+            let common = screen.intersection(area)
+            return common.isNull ? 0 : common.width * common.height
+        }
+        let index = screens.indices.max { overlap(screens[$0]) < overlap(screens[$1]) } ?? 0
+        let screen = screens[index]
+        let width = min(area.width, screen.width).rounded(.down)
+        let height = min(area.height, screen.height).rounded(.down)
+        guard width >= minimumSide, height >= minimumSide else { return nil }
+        let x = min(max(area.minX, screen.minX), screen.maxX - width).rounded()
+        let y = min(max(area.minY, screen.minY), screen.maxY - height).rounded()
+        return (index, CGRect(x: x, y: y, width: width, height: height))
     }
 }
 

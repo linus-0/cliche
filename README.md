@@ -63,7 +63,7 @@ Au premier lancement, la fenêtre **Prise en main** s'ouvre. Elle rappelle les r
 - **Micro** et **Caméra** : macOS pose la question la première fois que tu les actives dans la barre d'enregistrement.
 - Cliché ne demande aucune autre autorisation pour le « Son du Mac ».
 
-Tu retrouves cette fenêtre par le menu de l'icône › **Prise en main et autorisations…**. La même liste est dans **Réglages › Autorisations**.
+Tu retrouves cette fenêtre dans **Réglages › Autorisations › Revoir la prise en main…**. La même liste d'autorisations est dans cet onglet.
 
 Pour que Cliché démarre avec le Mac : **Réglages › Général › Ouvrir Cliché à la connexion**.
 
@@ -71,7 +71,7 @@ Pour que Cliché démarre avec le Mac : **Réglages › Général › Ouvrir Cli
 
 ## Captures d'écran
 
-L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où tu veux.
+L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où tu veux. Pas besoin d'annoter ? **⌃⇧7** (*Copier une zone*) : trace la zone, elle est déjà dans le presse-papiers.
 
 ### Raccourcis, depuis n'importe quelle app
 
@@ -81,12 +81,13 @@ L'essentiel : **⌃⇧1**, trace la zone, annote si besoin, **⌘C**, colle où 
 | ⌃⇧2 | Capturer une fenêtre (clique sur la fenêtre) |
 | ⌃⇧3 | Capturer l'écran entier, celui où se trouve la souris |
 | ⌃⇧4 | Capturer la page web de la fenêtre de navigateur la plus en avant |
-| ⌃⇧5 | Enregistrer une vidéo de l'écran ; ⌃⇧5 de nouveau pour arrêter |
+| ⌃⇧5 | Enregistrer une vidéo de l'écran (la barre demande le mode) ; ⌃⇧5 de nouveau pour arrêter |
 | ⌃⇧6 | Mettre en pause ou reprendre l'enregistrement |
+| ⌃⇧7 | Copier une zone : trace-la, l'image part dans le presse-papiers sans ouvrir l'éditeur |
 
-Les captures et l'enregistrement sont aussi dans le menu de l'icône. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
+Les captures et l'enregistrement sont aussi dans le menu de l'icône : **Copier une zone** en première ligne, les quatre captures (zone, fenêtre, écran entier, page web) dans le sous-menu **Capturer**. Cliché ne réserve ⌃⇧6 que pendant un enregistrement : le reste du temps, la combinaison reste aux autres apps.
 
-Ces raccourcis se changent dans **Réglages › Raccourcis** : clique sur un raccourci, puis tape la nouvelle combinaison. Elle doit contenir ⌘, ⌃ ou ⌥ ; Échap annule. **Rétablir les raccourcis d'origine** remet ⌃⇧1 à ⌃⇧6.
+Ces raccourcis se changent dans **Réglages › Raccourcis** : clique sur un raccourci, puis tape la nouvelle combinaison. Elle doit contenir ⌘, ⌃ ou ⌥ ; Échap annule. **Rétablir les raccourcis d'origine** remet ⌃⇧1 à ⌃⇧7. Si tu avais déjà donné ⌃⇧7 à une autre action avant l'arrivée de *Copier une zone*, elle le garde, et *Copier une zone* reste sans raccourci jusqu'à ce que tu lui en choisisses un.
 
 Sur un clavier AZERTY, le « 1 » est la touche « & » de la rangée du haut, et ainsi de suite : ⌃⇧1 se tape Contrôle + Maj + cette touche.
 
@@ -94,7 +95,7 @@ Sur un clavier AZERTY, le « 1 » est la touche « & » de la rangée du haut, e
 
 ### Autres points de départ
 
-Dans le menu de l'icône :
+Dans le menu de l'icône › **Avancés** :
 
 - **Retardateur** : *Écran entier dans 3, 5 ou 10 secondes*. Pour capturer un menu ouvert ou un survol : prépare l'écran pendant le compte à rebours, puis recadre dans l'éditeur. Échap annule.
 - **Ouvrir une image ou une vidéo…** : pour embellir un fichier existant.
@@ -104,14 +105,16 @@ Tu peux aussi glisser une image ou une vidéo sur une fenêtre de l'éditeur, ou
 
 ### Après la capture
 
-Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une capture**, tu peux choisir **Copier aussitôt (capture express)** : la capture reçoit le dernier cadre utilisé et part dans le presse-papiers, sans ouvrir l'éditeur. Une petite fenêtre, en bas à droite de l'écran, le confirme pendant 5 secondes. Son bouton **Modifier** ouvre quand même la capture dans l'éditeur.
+Par défaut, l'éditeur s'ouvre. Dans **Réglages › Général › Après une capture**, tu peux choisir **Copier aussitôt (capture express)** : la capture reçoit le dernier cadre utilisé pour une capture (pas celui de tes vidéos) et part dans le presse-papiers, sans ouvrir l'éditeur. Une petite fenêtre, en bas à droite de l'écran, le confirme pendant 5 secondes. Son bouton **Modifier** ouvre quand même la capture dans l'éditeur.
+
+**Copier une zone** (⌃⇧7, ou la première ligne du menu de l'icône) fait la même chose pour une zone, quel que soit ce réglage : même cadre, même petite fenêtre avec **Modifier**, et la capture va aussi dans l'historique. Si le réglage est déjà sur *Copier aussitôt*, ⌃⇧1 et ⌃⇧7 font la même chose.
 
 ### Historique
 
 Chaque capture est gardée avec ses annotations, son recadrage et son cadre. Tu peux la rouvrir plus tard pour corriger un texte ou changer le fond. Les images ouvertes depuis un fichier ou le presse-papiers sont gardées de la même façon.
 
-- Menu de l'icône › **Captures récentes** : les 8 dernières.
-- **Toutes les captures…** ouvre la fenêtre « Captures et enregistrements ».
+- Menu de l'icône › **Récents…** ouvre la fenêtre « Captures et enregistrements ». Elle a un onglet pour les captures, un autre pour les enregistrements, et s'ouvre sur le dernier utilisé.
+- Un clic sur une capture la rouvre dans l'éditeur.
 - **Réglages › Général › Historique** : ne rien garder, ou garder les 10, 30 ou 100 dernières captures (30 au départ).
 
 ---
@@ -161,7 +164,7 @@ Dans la barre du haut :
 
 Quand l'image est agrandie, une pastille en bas à droite indique le pourcentage. Un clic dessus revient à l'image entière.
 
-Les principaux raccourcis sont rappelés dans l'app : menu de l'icône › **Raccourcis clavier**.
+Les principaux raccourcis sont rappelés dans l'app : **Réglages › Raccourcis › Tous les raccourcis de l'app…** (ou menu **Aide › Raccourcis clavier**).
 
 ### Fond, cadre et styles
 
@@ -172,13 +175,17 @@ Dans le panneau de droite :
 - **Format** : Automatique, 16:9, 4:3, 1:1, 3:2 ou 9:16.
 - **Style** : le menu **Préréglages** retient sous un nom le fond, la marge, les coins, l'ombre, le format et tes couleurs perso.
 
+Les photos et les vidéos ont chacune leurs réglages : le cadre que tu règles sur une capture sert à la capture suivante, celui que tu règles sur une vidéo (enregistrement d'écran ou vidéo importée, donc aussi tes GIF) sert à la vidéo suivante, sans que l'un change l'autre. Les préréglages aussi sont rangés à part : dans l'éditeur d'images, le menu **Préréglages** ne montre que ceux des captures ; dans l'éditeur vidéo, que ceux des vidéos. **Enregistrer le style actuel…** et **Importer un préréglage…** les rangent dans la liste de l'éditeur ouvert. Tes images de fond et tes couleurs perso, elles, servent partout.
+
+À la mise à jour, rien ne se perd : tes préréglages existants restent ceux des captures, et ils sont copiés une fois dans la liste des vidéos ; ta première vidéo reprend aussi, une fois, le cadre de tes captures. Ensuite, chaque liste et chaque cadre vit sa vie.
+
 Pour donner le même style à toute l'équipe :
 
 1. Règle le cadre, puis **Préréglages › Enregistrer le style actuel…**.
 2. **Préréglages › Exporter pour un collègue** : tu obtiens un fichier `.clichestyle`. L'image de fond est dedans s'il y en a une.
 3. Ton collègue ouvre le même menu, **Importer un préréglage…**, et choisit ce fichier.
 
-Les réglages de fond, de cadre, de couleur et d'outil sont mémorisés d'une capture à l'autre.
+Le fond et le cadre sont mémorisés d'une capture à l'autre, et à part d'une vidéo à l'autre. L'outil, la couleur, la taille et le remplissage des annotations sont communs aux deux : ce sont tes habitudes de dessin.
 
 ### Exporter
 
@@ -194,18 +201,20 @@ Les réglages de fond, de cadre, de couleur et d'outil sont mémorisés d'une ca
 
 ### Lancer un enregistrement
 
-1. **⌃⇧5** (ou menu de l'icône › *Enregistrer une vidéo de l'écran…*) affiche une barre en bas de l'écran.
+1. **⌃⇧5** (ou menu de l'icône › *Enregistrer › Choisir avec la barre…*) affiche une barre en bas de l'écran.
 2. D'abord, sur la deuxième ligne de la barre, active ce que tu veux enregistrer en plus : **Micro**, **Son du Mac**, **Caméra**. S'il y a plusieurs micros ou caméras, la petite flèche permet de choisir l'appareil. Le choix est retenu pour la fois suivante.
 3. Clique ensuite ce que tu veux filmer : **Écran entier**, **Fenêtre**, **Zone** ou **Page web**. Pour Fenêtre et Zone, tu choisis alors la fenêtre ou la zone.
 4. Après le compte à rebours, l'enregistrement démarre. Échap annule avant le départ.
 5. Pour arrêter : **⌃⇧5** de nouveau, le bouton **Arrêter**, ou un clic sur le temps écoulé dans la barre des menus. L'éditeur s'ouvre sur la vidéo.
+
+**Sans la barre** : le menu de l'icône lance directement un mode. **Enregistrer une zone** (en première ligne côté vidéo) passe tout de suite au tracé de la zone ; le sous-menu **Enregistrer** propose aussi **Enregistrer l'écran entier**, **Enregistrer une fenêtre** et **Enregistrer la page web**. Le micro, le son du Mac et la caméra sont ceux choisis la dernière fois dans la barre (la pastille de la caméra s'affiche pendant le choix de la zone ou de la fenêtre) ; pour les changer, passe par *Choisir avec la barre…*. Autorisations, compte à rebours et pupitre sont les mêmes.
 
 Le compte à rebours (aucun, 3, 5 ou 10 secondes) et la cadence (30 ou 60 images par seconde) se règlent dans **Réglages › Enregistrement**.
 
 ### Les quatre modes
 
 - **Écran entier** : l'écran où se trouve la souris.
-- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** ou le bouton **Démarrer** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau. Il faut au moins 64 × 64 points.
+- **Zone** : trace-la à la souris, puis ajuste-la avec les poignées, en la déplaçant, ou aux flèches du clavier (1 point, 10 avec Maj). Le menu **Taille** propose des tailles (1920 × 1080, 1280 × 720, 1080 × 1080, 1080 × 1920), des formats (16:9, 4:3, 1:1, 9:16) et « Tout l'écran ». **Entrée** ou le bouton **Démarrer** lance l'enregistrement. La zone de la dernière fois est proposée de nouveau, prête à être déplacée ou redimensionnée : pratique pour refaire plusieurs prises du même endroit. Elle est retenue à chaque départ, telle qu'ajustée, et gardée d'un lancement de l'app à l'autre. Si l'écran a changé (débranché, autre définition), elle est ramenée dans un écran, réduite si besoin. Sans zone retenue, tu la traces. Il faut au moins 64 × 64 points.
 - **Fenêtre** : clique sur la fenêtre. Elle seule est enregistrée, même si tu la déplaces.
 - **Page web** : la page du navigateur le plus en avant, sans onglets ni barre d'adresse. Ce mode demande l'autorisation Accessibilité.
 
@@ -254,7 +263,7 @@ Chaque enregistrement a son dossier dans `~/Movies/Cliché`, nommé d'après la 
 | `vignette.jpg` | La vignette affichée dans la fenêtre des enregistrements |
 | `en-cours.json`, `souris-en-cours.jsonl` | Fichiers de travail, présents seulement pendant l'enregistrement. Ils servent à le récupérer s'il est interrompu |
 
-Pour rouvrir un enregistrement : menu de l'icône › **Enregistrements récents**, ou **Tous les enregistrements…**. Cette fenêtre montre aussi la place prise sur le disque et permet de renommer un enregistrement, de l'afficher dans le Finder ou de le mettre à la corbeille. Ces dossiers sont lourds : supprime ceux dont tu n'as plus besoin.
+Pour rouvrir un enregistrement : menu de l'icône › **Récents…**, onglet des enregistrements. Cette fenêtre montre aussi la place prise sur le disque et permet de renommer un enregistrement, de l'afficher dans le Finder ou de le mettre à la corbeille. Ces dossiers sont lourds : supprime ceux dont tu n'as plus besoin.
 
 ---
 
@@ -277,10 +286,10 @@ L'aperçu lit la vidéo montée. Ce que tu vois est ce qui sera exporté.
 
 - **Ligne de temps** : les vignettes de la vidéo, les passages, les zooms, et une barre par annotation. Les petits points marquent les clics. La réglette, un pincement ou ⌘ + défilement l'agrandissent pour travailler finement ; elle défile ensuite d'un côté à l'autre.
 - **Coupes** : **Couper** (ou **C**) scinde la vidéo à la tête de lecture, ainsi que le zoom qui s'y trouve. Sélectionne un passage pour le supprimer ou changer sa **Vitesse** (de ×0,5 à ×4). Glisse le bord d'un passage pour le rogner.
-- **Zooms** : pour un enregistrement de Cliché, un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom). Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer. **Zoom** en ajoute un à la tête de lecture. **Zooms auto** recrée les zooms automatiques sans toucher aux tiens.
+- **Zooms** : pour un enregistrement de Cliché, un zoom est créé sur chaque clic (les clics rapprochés partagent le même zoom). Sur la ligne de temps, chaque zoom est un bloc à déplacer, étirer ou supprimer. **Zoom** en ajoute un à la tête de lecture. Un clic dans une zone vide de la piste des zooms en ajoute un à cet endroit : au survol, un bloc en pointillé montre où il se placera. **Zooms auto** recrée les zooms automatiques sans toucher aux tiens.
 - **Réglages des zooms** (onglet **Zooms**) : force, durée d'entrée et de sortie, maintien après un clic, suivi de la souris, flou de mouvement. Pour le zoom sélectionné : sa force, sa **Cible** (glisse le cadre sur la mini-carte : le zoom reste alors sur cet endroit) et **Suivre la souris**.
 - **Curseur** : l'afficher ou non, taille, lissage, effet au clic, masquage quand la souris ne bouge plus.
-- **Cadre** : fond, marge, coins, ombre, recadrage, format et préréglages, comme pour une image.
+- **Cadre** : fond, marge, coins, ombre, recadrage, format et préréglages, comme pour une image, mais avec leurs propres réglages : ceux des vidéos ne changent pas ceux des captures, et inversement.
 - **Son** : un volume par bande son (micro, son du Mac, ou le son de la vidéo importée), de 0 à 150 %. À 0 %, la bande son n'est pas dans la vidéo exportée.
 - **Caméra** : afficher la pastille ou non, son coin, sa forme (ronde ou carrée arrondie), sa taille, l'effet miroir.
 
@@ -296,24 +305,25 @@ Les onglets **Curseur**, **Son** et **Caméra** n'apparaissent que s'il y a de q
 ### Exporter
 
 - **Copier** (⌘C) : exporte en MP4 (H.264) et met le fichier dans le presse-papiers, à coller dans Slack, Mail ou le Finder. La définition se choisit dans **Réglages › Export › Vidéos copiées** (1080p au départ).
-- **Enregistrer…** (⌘S) : MP4 (H.264), compatible partout ; MP4 (HEVC), plus léger ; ou GIF animé. Pour un MP4, le menu **Taille** propose : maximale (jusqu'à 4K), 1080p ou 720p.
+- **Enregistrer…** (⌘S) : MP4 (H.264), compatible partout ; MP4 (HEVC), plus léger ; GIF animé **net** (15 images par seconde) ; ou GIF animé **léger** (10 images par seconde, compression plus poussée : un peu moins fluide, à peine moins fin, environ un tiers de moins à télécharger). Le format choisi est retenu pour la fois suivante. Pour un MP4, le menu **Taille** propose : maximale (jusqu'à 4K), 1080p ou 720p.
 - **Partager** : exporte la vidéo, puis ouvre le menu de partage de macOS.
 - **Qualité des MP4** : **Réglages › Export › Qualité des vidéos**. « Équilibrée » (au départ) donne environ 40 Mo par minute en 1080p à 30 images par seconde ; « Légère » la moitié, pour partager ; « Maximale » le double, pour garder le texte fin bien net.
 - Pendant un export, **Annuler** (ou Échap) l'interrompt. Fermer la fenêtre l'interrompt aussi.
 
 Bon à savoir :
-- un GIF est réduit à 1000 px au plus et à 15 images par seconde, sans le son. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé ;
+- un GIF est réduit à 1000 px au plus et à 15 images par seconde (10 pour le GIF léger), sans le son. Seul ce qui change d'une image à l'autre est enregistré : un écran qui bouge peu donne un GIF léger, mais les zooms et la vue qui suit le curseur redessinent toute l'image et l'alourdissent. Au-delà de 30 secondes, Cliché demande confirmation ; au-delà de 90 secondes, le GIF est refusé (net ou léger) ;
 - le fond transparent devient noir, car une vidéo MP4 n'a pas de transparence ;
 - la vidéo exportée est limitée à 4K (3840 × 2160).
 
 ### Ce qui est gardé
 
+- **Tes réglages** : ce que tu règles sert la fois suivante, sans rien avoir à enregistrer. Cela vaut pour le cadre (fond, marge, coins, ombre, format), retenu à part pour les captures et pour les vidéos, l'outil et le style des annotations (communs aux captures et aux vidéos), les zooms et le curseur, la pastille de la caméra (coin, forme, taille, miroir, affichée ou non) et le volume du micro et du son du Mac. Une bande son coupée ne l'est que pour cet enregistrement. Un enregistrement que tu rouvres retrouve ses propres réglages ; seuls ceux que tu y changes deviennent ceux des suivants.
 - **Enregistrement de Cliché** : le montage, les annotations, le recadrage et le cadre sont sauvegardés au fil de l'eau dans son dossier. Tu les retrouves à la réouverture.
 - **Vidéo importée** : rien n'est gardé à la fermeture. Exporte avant de fermer la fenêtre.
 
 ### Vidéo importée
 
-- Pour l'ouvrir : menu de l'icône › **Ouvrir une image ou une vidéo…**, ou glisse la vidéo sur l'icône de l'app.
+- Pour l'ouvrir : menu de l'icône › **Avancés › Ouvrir une image ou une vidéo…**, ou glisse la vidéo sur l'icône de l'app.
 - Elle se monte comme un enregistrement : coupes, vitesses, zooms posés à la main, annotations, cadre.
 - Il lui manque le suivi de la souris : pas d'onglet Curseur, pas de zooms automatiques.
 
@@ -335,30 +345,38 @@ Autre solution côté OBS : *Réglages › Sortie › Format d'enregistrement* e
 
 ## Réglages et autres fenêtres
 
-**Réglages…** est dans le menu de l'icône (⌘, quand une fenêtre de Cliché est au premier plan).
+**Réglages…** est dans le menu de l'icône (⌘, quand une fenêtre de Cliché est au premier plan). Juste en dessous, **Raccourcis…** ouvre la même fenêtre sur l'onglet Raccourcis.
 
 | Onglet | Ce qu'on y règle |
 |---|---|
 | Général | Ouvrir Cliché à la connexion ; quoi faire après une capture ; fermer l'éditeur après une copie ; taille de l'historique ; mises à jour et version installée |
-| Raccourcis | Les six raccourcis globaux |
+| Raccourcis | Les six raccourcis globaux ; **Tous les raccourcis de l'app…** ouvre la fenêtre « Raccourcis clavier » |
 | Export | Taille des images et des vidéos copiées ; qualité des vidéos (MP4) ; qualité des JPEG |
 | Enregistrement | Compte à rebours ; cadence ; dossier des enregistrements ; nettoyage automatique |
-| Autorisations | L'état des quatre autorisations, avec un bouton pour chacune |
+| Autorisations | L'état des quatre autorisations, avec un bouton pour chacune ; **Dépannage** : revoir la prise en main, créer un rapport de diagnostic |
 
-Les autres fenêtres sont aussi dans le menu de l'icône :
+Le menu de l'icône, de haut en bas :
 
-- **Prise en main et autorisations…** : l'écran du premier lancement.
-- **Raccourcis clavier** : les raccourcis de l'app, au même endroit.
-- **Toutes les captures…** et **Tous les enregistrements…** (dans les sous-menus *Captures récentes* et *Enregistrements récents*) : la fenêtre « Captures et enregistrements », avec un onglet pour chacun.
-- **Créer un rapport de diagnostic…** : Cliché se teste pendant une quarantaine de secondes et range un fichier texte sur le Bureau. C'est ce fichier qu'il faut envoyer si quelque chose ne marche pas. Il contient des mesures, aucune image.
+- **Copier une zone**, puis **Capturer** : une zone, une fenêtre, l'écran entier, la page web.
+- **Enregistrer une zone**, puis **Enregistrer** : l'écran entier, une fenêtre, la page web, et **Choisir avec la barre…** (micro, son du Mac, caméra).
+- **Récents…** : la fenêtre « Captures et enregistrements », avec un onglet pour chacun.
+- **Réglages…** et **Raccourcis…**
 - **Rechercher une mise à jour…** : seulement si ta copie de Cliché a une adresse de mise à jour.
+- **Avancés** : le retardateur, **Ouvrir une image ou une vidéo…**, **Image du presse-papiers**.
+- **À propos de Cliché** et **Quitter Cliché**.
 
-Tant qu'une fenêtre de Cliché est ouverte, l'app a aussi son icône dans le Dock et ses menus en haut de l'écran : Fichier, Édition, Outils, Présentation, Fenêtre, Aide.
+Les autres fenêtres s'ouvrent depuis les Réglages :
+
+- **Raccourcis › Tous les raccourcis de l'app…** : les raccourcis de l'app, au même endroit.
+- **Autorisations › Revoir la prise en main…** : l'écran du premier lancement.
+- **Autorisations › Créer un rapport de diagnostic…** : Cliché se teste pendant une quarantaine de secondes et range un fichier texte sur le Bureau. C'est ce fichier qu'il faut envoyer si quelque chose ne marche pas. Il contient des mesures, aucune image.
+
+Tant qu'une fenêtre de Cliché est ouverte, l'app a aussi son icône dans le Dock et ses menus en haut de l'écran : Fichier, Édition, Outils, Présentation, Fenêtre, Aide. Le menu **Aide** donne aussi les raccourcis clavier, la prise en main et le rapport de diagnostic.
 
 Où Cliché range ses fichiers :
 
 - les enregistrements : `~/Movies/Cliché`, ou le dossier choisi dans les Réglages ;
-- l'historique des captures, tes images de fond et tes préréglages de style : `~/Library/Application Support/Cliché`.
+- l'historique des captures, tes images de fond et tes préréglages de style (`Préréglages.json` pour les captures, `Préréglages vidéo.json` pour les vidéos) : `~/Library/Application Support/Cliché`.
 
 ---
 
@@ -401,7 +419,7 @@ Tant que les secrets du point 4 ne sont pas en place, cette image disque contien
 ```
 
 - `build.sh` : les deux options se combinent. Si `/Applications` n'est pas accessible en écriture, l'app est installée dans `~/Applications`.
-- `release.sh` : lance `./build.sh --no-install --universal`, puis fabrique `build/Cliche-<version>.dmg` (l'app et un raccourci vers Applications) et `build/version.json`.
+- `release.sh` : lance `./build.sh --no-install --universal`, puis fabrique `build/Cliche-<version>.dmg` et `build/version.json`. La fenêtre de l'image disque montre l'app à gauche, une flèche, et le dossier Applications à droite, sur un fond dessiné par `Resources/dmg-background.swift`. Le script demande au Finder de la mettre en page : macOS peut demander une fois l'autorisation de contrôler le Finder. Si le Finder ne répond pas, l'image disque est fabriquée quand même, sans cette mise en page.
 
 Variables facultatives, à écrire devant la commande :
 
@@ -586,7 +604,7 @@ Si macOS a refusé l'accès, la barre d'enregistrement le dit et propose **Ouvri
 Il manque ffmpeg : voir « Fichiers MKV, WebM, AVI… ».
 
 **Une capture s'ouvre vide, ou tu veux vérifier que tout fonctionne.**
-Menu de l'icône › **Créer un rapport de diagnostic…**. Cliché contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur, le mode page web et l'enregistrement vidéo (pause et son compris), puis écrit un rapport texte sur le Bureau. Des fenêtres d'essai s'ouvrent un instant. Si tu as autorisé le micro et la caméra, ils s'allument quelques secondes. Aucune image ni vidéo n'est conservée. La même chose depuis le Terminal :
+**Réglages › Autorisations › Créer un rapport de diagnostic…**. Cliché contrôle ses autorisations, la capture de chaque écran, l'affichage de l'éditeur, le mode page web et l'enregistrement vidéo (pause et son compris), puis écrit un rapport texte sur le Bureau. Des fenêtres d'essai s'ouvrent un instant. Si tu as autorisé le micro et la caméra, ils s'allument quelques secondes. Aucune image ni vidéo n'est conservée. La même chose depuis le Terminal :
 
 ```bash
 open -n "/Applications/Cliché.app" --args --diagnostic ~/Desktop/cliche-diagnostic.txt
@@ -606,6 +624,8 @@ Lance `xcode-select --install`.
 ```
 
 Les arguments sont passés à `swift test`, par exemple `./test.sh --filter comparaisonDesVersions`.
+
+Pour mesurer le poids des GIF sur un vrai enregistrement : `CLICHE_GIF_ENREGISTREMENT=<copie du dossier> CLICHE_GIF_ESSAIS="15:5,10:8" ./test.sh --filter gifMesureSurUnEnregistrement` (images par seconde : perte ; `CLICHE_GIF_DOSSIER=…` pour garder les GIF). Travaille sur une copie : le montage peut y être réécrit.
 
 Les tests se lancent aussi tout seuls sur GitHub Actions, à chaque push, sur n'importe quelle branche (workflow « Tests » : compilation, puis tests, sur une machine macOS). Un nouveau push sur la même branche annule l'exécution précédente. Le dépôt étant public, ces exécutions ne consomment pas de minutes payantes.
 
@@ -675,12 +695,13 @@ Sources/Cliche/
     VideoSource.swift             Lecture d'une vidéo : pistes, durée, images, bandes son
     VideoRenderer.swift           Composition image par image, aperçu, export MP4
     VideoExporter.swift           Export MP4 au débit choisi (qualité légère, équilibrée, maximale)
-    GIFExporter.swift             Export en GIF animé
+    GIFExporter.swift             Export en GIF animé (deux passes sur la vidéo)
+    GIFEncoder.swift              Encodeur GIF : palette commune, seules les zones qui changent, LZW
     VideoConverter.swift          Conversion MKV/WebM/AVI → MP4 avec ffmpeg
     TemporaryFiles.swift          Nettoyage des fichiers de travail
 
 Tests/ClicheTests/                Tests (lancés par ./test.sh)
-Resources/                        Info.plist, droits micro et caméra pour la signature, icône
+Resources/                        Info.plist, droits micro et caméra pour la signature, icône, fond de l'image disque
 build.sh, release.sh, VERSION     Fabrication de l'app et de l'image disque
 .github/workflows/                tests.yml (tests) et release.yml (version à distribuer)
 ```
@@ -703,7 +724,7 @@ Relance ensuite `./build.sh`.
 - Une version non signée est bloquée par macOS au premier lancement (voir « 3. Chez un collègue, avec une version non signée »).
 - En mode **Fenêtre** ou **Page web**, la vidéo ne montre ni les menus ni les fenêtres secondaires de l'app filmée.
 - **Capturer la page web** ne prend que la partie visible de la page.
-- Un GIF est limité à 1000 px et 15 images par seconde, sans le son, et refusé au-delà de 90 secondes.
+- Un GIF est limité à 1000 px et 15 images par seconde (10 pour le GIF léger), sans le son, et refusé au-delà de 90 secondes.
 - Les fichiers MKV, WebM, AVI… ont besoin de ffmpeg.
 - Une vidéo importée n'a ni curseur redessiné ni zooms automatiques, et son montage n'est pas gardé à la fermeture.
 - En vidéo, l'export est limité à 4K et le fond transparent devient noir.

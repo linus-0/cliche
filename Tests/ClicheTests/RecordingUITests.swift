@@ -187,3 +187,33 @@ import Testing
     #expect(Set(ShortcutAction.allCases.map(\.defaultShortcut)).count == ShortcutAction.allCases.count)
     #expect(ShortcutAction.allCases.allSatisfy { !$0.title.isEmpty && !$0.symbol.isEmpty })
 }
+
+@Test func zoneDeLaDerniereFoisRameneeDansLEcran() {
+    let main = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let right = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+    let area = CGRect(x: 1600, y: 100, width: 800, height: 450)
+
+    // Toujours dans un écran : reprise telle quelle, sur cet écran.
+    #expect(RecordingAreaMemory.proposal(for: area, screens: [main, right])?.screen == 1)
+    #expect(RecordingAreaMemory.proposal(for: area, screens: [main, right])?.area == area)
+
+    // Écran de droite débranché : même taille, poussée dans l'écran restant.
+    let alone = RecordingAreaMemory.proposal(for: area, screens: [main])
+    #expect(alone?.screen == 0)
+    #expect(alone?.area == CGRect(x: 712, y: 100, width: 800, height: 450))
+
+    // Écran passé à une définition plus petite : réduite à sa taille, sans en sortir.
+    let big = CGRect(x: 100, y: 50, width: 1800, height: 1000)
+    let shrunk = RecordingAreaMemory.proposal(for: big, screens: [main])
+    #expect(shrunk?.area == CGRect(x: 0, y: 0, width: 1512, height: 982))
+
+    // À cheval sur deux écrans : sur celui qu'elle recouvre le plus.
+    let straddling = CGRect(x: 1400, y: 200, width: 600, height: 300)
+    let moved = RecordingAreaMemory.proposal(for: straddling, screens: [main, right])
+    #expect(moved?.screen == 1)
+    #expect(moved.map { right.contains($0.area) } == true)
+
+    // Pas d'écran, ou écran trop petit pour 64 × 64 points : rien à reproposer, on trace.
+    #expect(RecordingAreaMemory.proposal(for: area, screens: []) == nil)
+    #expect(RecordingAreaMemory.proposal(for: area, screens: [CGRect(x: 0, y: 0, width: 50, height: 50)]) == nil)
+}
