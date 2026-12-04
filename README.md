@@ -31,12 +31,18 @@ Si macOS refuse de l'ouvrir, c'est attendu pour une version non signée : la mar
 
 ### En compilant
 
-Il faut les outils de développement Apple. Xcode complet n'est pas nécessaire.
+Il faut les outils de développement Apple. Xcode complet n'est pas nécessaire : `xcode-select --install`, une seule fois.
+
+En une ligne, dans le Terminal, sans compte GitHub :
 
 ```bash
-xcode-select --install          # une seule fois, si ce n'est pas déjà fait
-cd chemin/vers/cliche
-./build.sh
+git clone -b claude/stoic-dijkstra-z9poso https://github.com/linus-0/cliche ~/cliche && ~/cliche/build.sh
+```
+
+Pour mettre à jour ensuite :
+
+```bash
+cd ~/cliche && git pull && ./build.sh
 ```
 
 Le script compile l'app, l'installe dans **/Applications/Cliché.app** et la lance. Ses options sont dans « 2. Compiler soi-même ».
@@ -377,11 +383,11 @@ Tu télécharges un zip. Il contient `Cliche-<version>.dmg`, à envoyer aux coll
 Pour fabriquer une version fraîche : à l'étape 2, bouton **Run workflow**, choisis la branche, puis **Run workflow**. Attends que la nouvelle exécution porte sa coche verte.
 
 Bon à savoir :
-- il faut être connecté à GitHub avec un compte qui a accès au dépôt (il est privé) ;
+- le dépôt est public : la page se consulte sans compte, mais télécharger l'artefact demande d'être connecté à GitHub ;
 - GitHub garde ce fichier 30 jours ; passé ce délai, relance le workflow ;
 - le workflow se lance aussi tout seul quand on pousse une modification de `build.sh`, `release.sh`, `VERSION`, `Resources/` ou du workflow lui-même, et quand on pousse une étiquette `v…` (point 6) ;
 - le bouton **Run workflow** n'apparaît que si le workflow existe sur la branche par défaut du dépôt ;
-- chaque exécution consomme des minutes GitHub Actions.
+- les exécutions sont gratuites tant que le dépôt est public.
 
 Tant que les secrets du point 4 ne sont pas en place, cette image disque contient une app signée localement (point 3).
 
@@ -437,7 +443,7 @@ Deux façons de faire.
 
 **A. Ton ami fabrique la version sur son Mac.** Rien de secret ne quitte son Mac.
 
-1. Il récupère le dépôt (donne-lui accès : il est privé).
+1. Il récupère le dépôt (il est public : `git clone https://github.com/linus-0/cliche`).
 2. Il vérifie que son certificat est dans son trousseau. La commande doit afficher une ligne « Developer ID Application: … » :
 
    ```bash
@@ -518,7 +524,7 @@ Pour publier une mise à jour :
 3. Dans `version.json`, remplis `url` (l'adresse du .dmg ou de sa page) et `notes`. `release.sh` remplit `url` tout seul si tu lui donnes `DOWNLOAD_URL` (sur GitHub : la variable `DOWNLOAD_URL` du point 4).
 4. Dépose `version.json` à l'adresse de `UPDATE_FEED_URL`.
 
-L'adresse de `UPDATE_FEED_URL` doit être lisible sans mot de passe : l'app n'envoie aucun identifiant. Un fichier rangé dans un dépôt GitHub privé ne convient donc pas.
+L'adresse de `UPDATE_FEED_URL` doit être lisible sans mot de passe : l'app n'envoie aucun identifiant. Un fichier de ce dépôt public convient, par son adresse `raw.githubusercontent.com`.
 
 ### 6. Numéro de version et étiquettes
 
@@ -601,7 +607,7 @@ Lance `xcode-select --install`.
 
 Les arguments sont passés à `swift test`, par exemple `./test.sh --filter comparaisonDesVersions`.
 
-Les tests se lancent aussi tout seuls sur GitHub Actions, à chaque push, sur n'importe quelle branche (workflow « Tests » : compilation, puis tests, sur une machine macOS). Un nouveau push sur la même branche annule l'exécution précédente. Le dépôt est privé : chaque exécution consomme des minutes GitHub Actions.
+Les tests se lancent aussi tout seuls sur GitHub Actions, à chaque push, sur n'importe quelle branche (workflow « Tests » : compilation, puis tests, sur une machine macOS). Un nouveau push sur la même branche annule l'exécution précédente. Le dépôt étant public, ces exécutions ne consomment pas de minutes payantes.
 
 Ce sont les seules vérifications automatiques : la compilation et les tests unitaires. Ils ne remplacent pas un essai de l'app sur un Mac.
 
