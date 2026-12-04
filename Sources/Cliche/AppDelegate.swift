@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        NSApp.mainMenu = MainMenu.build()
+        NSApp.mainMenu = MainMenu.build().showingItemImages()
         TemporaryFiles.purge()
         windows.onChange = { [weak self] in self?.updateActivationPolicy() }
         setupStatusItem()
@@ -212,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem("À propos de Cliché", #selector(showAbout(_:))))
         menu.addItem(.separator())
         menu.addItem(menuItem("Quitter Cliché", #selector(quit(_:)), key: "q", modifiers: [.command]))
+        menu.showItemImages()
         statusMenu = menu
         // Pendant un enregistrement, l'icône est un bouton d'arrêt : elle retrouvera son menu à la fin.
         if !isRecording { statusItem?.menu = menu }
@@ -271,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !registered { unavailableHotKeys.append(shortcut.display) }
         }
         rebuildStatusMenu()
-        NSApp.mainMenu = MainMenu.build()
+        NSApp.mainMenu = MainMenu.build().showingItemImages()
     }
 
     private func perform(_ action: ShortcutAction) {
@@ -947,5 +948,28 @@ extension AppDelegate: RecordingHost {
 
     func recordingStatusChanged(_ status: RecordingStatus?) {
         showRecordingStatus(status)
+    }
+}
+
+// MARK: - Icônes des menus sous macOS 27
+
+extension NSMenu {
+    /// macOS 27 masque par défaut les icônes (symboles SF) des éléments de menu, même quand l'app en donne une.
+    /// On les réaffiche, dans ce menu et tous ses sous-menus. Avant macOS 27, la propriété n'existe pas : rien ne change.
+    func showItemImages() {
+        // `preferredImageVisibility` n'existe que dans le SDK de macOS 27 : on y accède par son nom, pour que le
+        // projet compile aussi avec les outils plus anciens. 1 = `.visible`.
+        let setter = NSSelectorFromString("setPreferredImageVisibility:")
+        for item in items {
+            if item.image != nil, item.responds(to: setter) {
+                item.setValue(1, forKey: "preferredImageVisibility")
+            }
+            item.submenu?.showItemImages()
+        }
+    }
+
+    func showingItemImages() -> NSMenu {
+        showItemImages()
+        return self
     }
 }
