@@ -31,19 +31,20 @@ Si macOS refuse de l'ouvrir, c'est attendu pour une version non signée : la mar
 
 ### En compilant
 
-Il faut les outils de développement Apple. Xcode complet n'est pas nécessaire : `xcode-select --install`, une seule fois.
+C'est la méthode à suivre si ton Mac est géré par l'entreprise et refuse d'ouvrir le .dmg : une app compilée sur le Mac lui-même n'est pas bloquée.
 
-En une ligne, dans le Terminal, sans compte GitHub :
+1. Ouvre le Terminal : ⌘ Espace, tape « Terminal », Entrée.
+2. Colle cette ligne, puis Entrée :
 
-```bash
-git clone -b claude/stoic-dijkstra-z9poso https://github.com/linus-0/cliche ~/cliche && ~/cliche/build.sh
-```
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/linus-0/cliche/claude/stoic-dijkstra-z9poso/install.sh | bash
+   ```
 
-Pour mettre à jour ensuite :
+3. Si une fenêtre propose d'installer les « outils de développement » : clique **Installer** et laisse le Terminal ouvert. L'installation de Cliché reprend toute seule à la fin.
 
-```bash
-cd ~/cliche && git pull && ./build.sh
-```
+La première fois, compte 15 à 30 minutes, surtout du téléchargement. Ensuite, Cliché se lance et son icône apparaît dans la barre des menus. Pour mettre à jour : recolle la même ligne (2 à 3 minutes).
+
+Le projet est téléchargé dans `~/cliche`. Pour qui connaît déjà le Terminal, `cd ~/cliche && git pull && ./build.sh` fait la même chose.
 
 Le script compile l'app, l'installe dans **/Applications/Cliché.app** et la lance. Ses options sont dans « 2. Compiler soi-même ».
 
@@ -703,6 +704,7 @@ Sources/Cliche/
 Tests/ClicheTests/                Tests (lancés par ./test.sh)
 Resources/                        Info.plist, droits micro et caméra pour la signature, icône, fond de l'image disque
 build.sh, release.sh, VERSION     Fabrication de l'app et de l'image disque
+install.sh                        Installation en une ligne : outils Apple, téléchargement, compilation
 .github/workflows/                tests.yml (tests) et release.yml (version à distribuer)
 ```
 
