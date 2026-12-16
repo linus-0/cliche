@@ -172,7 +172,7 @@ Les principaux raccourcis sont rappelés dans l'app : **Réglages › Raccourcis
 Dans le panneau de droite :
 
 - **Fond** : aucun (transparent), douze dégradés, trois couleurs unies, une couleur au choix, ou tes propres images (bouton **Image…**). Tes images restent proposées pour les captures suivantes ; clic droit pour en retirer une.
-- **Cadre** : marge, coins arrondis, ombre.
+- **Cadre** : marge, coins arrondis (continus, comme les icônes d'Apple), ombre. Une capture de fenêtre est toujours au moins aussi arrondie que la fenêtre elle-même, pour que son fin liseré ne se voie pas dans les coins.
 - **Format** : Automatique, 16:9, 4:3, 1:1, 3:2 ou 9:16.
 - **Style** : le menu **Préréglages** retient sous un nom le fond, la marge, les coins, l'ombre, le format et tes couleurs perso.
 

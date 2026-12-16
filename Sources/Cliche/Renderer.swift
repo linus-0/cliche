@@ -21,7 +21,7 @@ enum Renderer {
         ctx.saveGState()
         applyFrameShadow(doc, in: ctx)
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.addPath(roundedRectPath(layout.imageRect, radius: CGFloat(doc.cornerRadius) * doc.pixelScale))
+        ctx.addPath(framePath(doc, in: layout.imageRect))
         ctx.clip()
         drawImage(doc.image, in: layout.imageRect, ctx: ctx)
         ctx.endTransparencyLayer()
@@ -35,7 +35,7 @@ enum Renderer {
 
         // Zones appliquées à la capture : elles ne débordent pas du cadre arrondi.
         ctx.saveGState()
-        ctx.addPath(roundedRectPath(imageRect, radius: CGFloat(doc.cornerRadius) * s))
+        ctx.addPath(framePath(doc, in: imageRect))
         ctx.clip()
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
         drawRegions(doc, in: ctx, s: s)
@@ -49,6 +49,27 @@ enum Renderer {
             drawOverlay(a, s: s, in: ctx)
         }
         ctx.restoreGState()
+    }
+
+    /// Contour de la capture : coins continus, au rayon choisi.
+    ///
+    /// Une capture de fenêtre arrive avec les coins arrondis de la fenêtre (transparents) et son fin liseré
+    /// sombre. Si le cadre était moins arrondi que la fenêtre, ce liseré resterait visible dans les coins :
+    /// le contour est alors légèrement rentré et au moins aussi arrondi que la fenêtre, pour le laisser dehors.
+    static func framePath(_ doc: EditorDocument, in rect: CGRect) -> CGPath {
+        var box = rect
+        var radius = CGFloat(doc.cornerRadius) * doc.pixelScale
+        if let window = WindowCorners.measure(doc.image), doc.image.width > 0 {
+            // `rect` peut être à une autre échelle que l'image (aperçu réduit).
+            let k = rect.width / CGFloat(doc.image.width)
+            let rim = max(1, doc.pixelScale) * k
+            box = rect.insetBy(dx: rim, dy: rim)
+            // À 45°, un coin continu rentre de 0,2915 × rayon. Il doit passer au-delà du liseré de la fenêtre,
+            // avec un pixel de marge pour l'imprécision de la mesure.
+            let needed = (window.depth + 1) * k + rim * 0.5
+            radius = max(radius, needed / 0.2915)
+        }
+        return continuousRoundedRectPath(box, radius: radius)
     }
 
     /// Ombre portée sous la capture (mêmes réglages pour l'image et la vidéo).
@@ -73,7 +94,9 @@ enum Renderer {
         drawBackground(doc, in: ctx, rect: full)
         ctx.saveGState()
         applyFrameShadow(doc, in: ctx)
-        ctx.addPath(roundedRectPath(layout.imageRect, radius: CGFloat(doc.cornerRadius) * doc.pixelScale))
+        // Un peu en retrait : ce fond sombre ne sert qu'à porter l'ombre ; au bord, adouci, il se verrait
+        // à travers la vidéo et dessinerait un liseré noir.
+        ctx.addPath(framePath(doc, in: layout.imageRect.insetBy(dx: 1.5, dy: 1.5)))
         ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
         ctx.fillPath()
         ctx.restoreGState()
@@ -85,7 +108,7 @@ enum Renderer {
         let s = doc.pixelScale
         let imageRect = layout.imageRect
         ctx.saveGState()
-        ctx.addPath(roundedRectPath(imageRect, radius: CGFloat(doc.cornerRadius) * s))
+        ctx.addPath(framePath(doc, in: imageRect))
         ctx.clip()
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
         drawFocus(doc, in: ctx, s: s, annotations: annotations)
@@ -111,7 +134,7 @@ enum Renderer {
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         let s = doc.pixelScale
         guard let matching else {
-            ctx.addPath(roundedRectPath(layout.imageRect, radius: CGFloat(doc.cornerRadius) * s))
+            ctx.addPath(framePath(doc, in: layout.imageRect))
             ctx.fillPath()
             return
         }
@@ -501,5 +524,69 @@ enum Renderer {
             let inner = r.insetBy(dx: margin, dy: margin)
             return inner.isNull || !inner.contains(p)
         }
+    }
+}
+
+/// Coins arrondis d'une capture de fenêtre, mesurés sur l'image : ses coins sont transparents.
+enum WindowCorners {
+    struct Measure: Equatable {
+        /// À 45° dans un coin, distance au bord (sur chaque axe) du premier pixel opaque, en pixels de l'image.
+        var depth: CGFloat
+        /// Rayon de l'arrondi de la fenêtre, en pixels de l'image (arc de cercle : profondeur = 0,293 × rayon).
+        var radius: CGFloat { depth / 0.2929 }
+    }
+
+    private static let lock = NSLock()
+    /// Dernière mesure : la même image est redessinée sans cesse pendant l'édition.
+    private static var last: (image: CGImage, measure: Measure?)?
+
+    /// nil si l'image n'a pas de coins transparents (capture de zone, d'écran, image ordinaire).
+    static func measure(_ image: CGImage) -> Measure? {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return nil
+        default: break
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if let last, last.image === image { return last.measure }
+        let value = compute(image)
+        last = (image, value)
+        return value
+    }
+
+    /// Mesure faite sur les deux coins du haut : on avance en diagonale depuis le sommet jusqu'au premier pixel
+    /// opaque. Pour un arc de cercle de rayon R, il se trouve à 0,293 × R du bord, sur chaque axe.
+    static func compute(_ image: CGImage) -> Measure? {
+        let width = image.width
+        let height = image.height
+        let side = min(width / 2, height / 2, 160)
+        guard side >= 4 else { return nil }
+        // Les deux bandes du haut, copiées dans un tampon RGBA dont on lit l'opacité.
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * side)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: width, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            // Repère de CoreGraphics : y vers le haut. On place le haut de l'image dans le tampon.
+            ctx.draw(image, in: CGRect(x: 0, y: CGFloat(side - height), width: CGFloat(width), height: CGFloat(height)))
+            return true
+        }
+        guard drawn else { return nil }
+        // Ligne 0 du tampon = première ligne de l'image.
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[y * bytesPerRow + x * 4 + 3] }
+        // Il faut un coin transparent et un bord opaque, sinon ce n'est pas une fenêtre (image détourée, etc.).
+        guard alpha(0, 0) < 26, alpha(width - 1, 0) < 26, alpha(width / 2, side / 2) > 230 else { return nil }
+        func depth(fromRight: Bool) -> Int? {
+            for i in 0..<side {
+                let x = fromRight ? width - 1 - i : i
+                if alpha(x, i) >= 128 { return i }
+            }
+            return nil
+        }
+        guard let left = depth(fromRight: false), let right = depth(fromRight: true) else { return nil }
+        let d = CGFloat(max(left, right))
+        guard d >= 1 else { return nil }
+        return Measure(depth: d)
     }
 }
